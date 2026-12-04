@@ -1,0 +1,39 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
+<meta name="theme-color" content="#070a10">
+<meta name="mobile-web-app-capable" content="yes">
+<title>Quiddre Game</title>
+<link rel="stylesheet" href="css/style.css">
+</head>
+<body>
+
+<div id="home">
+  <header>
+    <div class="brand">Quiddre<span>Game</span></div>
+    <div class="ver">1.0</div>
+  </header>
+  <p class="lead">四个自己想的玩法，一根手指就能玩。</p>
+  <div id="grid"></div>
+  <footer>纯离线 · 无广告 · 无内购</footer>
+</div>
+
+<div id="play" class="hidden">
+  <div id="bar">
+    <button id="back" type="button">返回</button>
+    <span id="title">—</span>
+    <button id="sound" type="button">声音</button>
+  </div>
+  <div id="stage-wrap"><canvas id="stage" width="540" height="960"></canvas></div>
+</div>
+
+<script src="js/core.js"></script>
+<script src="js/games/ghost.js"></script>
+<script src="js/games/warden.js"></script>
+<script src="js/games/tether.js"></script>
+<script src="js/games/sever.js"></script>
+<script src="js/main.js"></script>
+</body>
+</html>
