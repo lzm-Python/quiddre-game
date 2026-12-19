@@ -1212,7 +1212,7 @@
       /* ---------------- 启动 ---------------- */
       var loaded = load();
       buildRot();
-      if (!loaded) centerOn(N / 2, 9);
+      if (!loaded) centerOn(N / 2, 13);
       clampCam();
       route();
       recount();
