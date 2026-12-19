@@ -97,43 +97,63 @@
     accent: '#4fbf7d',
     desc: '等距三维的 48×48 大城：接路、划地、拉服务，看它长到一万五千人',
     icon: function (c, w, h) {
-      var i, j;
-      c.fillStyle = 'rgba(79,191,125,.08)';
-      c.fillRect(0, h * 0.56, w, h * 0.44);
-      c.strokeStyle = 'rgba(255,214,107,.30)';
-      c.lineWidth = 5;
+      var cx0 = w / 2, cy0 = h * 0.54;
+      var gw = w * 0.84, gh = gw * 0.5;
+
+      /* 地面：一大块菱形 */
       c.beginPath();
-      c.moveTo(w * 0.08, h * 0.86); c.lineTo(w * 0.54, h * 0.86);
-      c.lineTo(w * 0.54, h * 0.62); c.lineTo(w * 0.94, h * 0.62);
+      c.moveTo(cx0 - gw / 2, cy0); c.lineTo(cx0, cy0 - gh / 2);
+      c.lineTo(cx0 + gw / 2, cy0); c.lineTo(cx0, cy0 + gh / 2);
+      c.closePath();
+      c.fillStyle = 'rgba(30,62,48,.55)'; c.fill();
+      c.strokeStyle = 'rgba(120,200,165,.16)'; c.lineWidth = 1; c.stroke();
+
+      /* 一条大道斜穿地面 */
+      c.strokeStyle = 'rgba(255,214,107,.35)';
+      c.lineWidth = 7;
+      c.beginPath();
+      c.moveTo(cx0 - gw * 0.44, cy0 + gh * 0.10);
+      c.lineTo(cx0, cy0 + gh * 0.33);
       c.stroke();
-      c.strokeStyle = 'rgba(255,214,107,.55)';
-      c.lineWidth = 1;
-      c.setLineDash([6, 6]);
+      c.strokeStyle = 'rgba(255,214,107,.7)';
+      c.lineWidth = 1.4;
+      c.setLineDash([6, 7]);
       c.beginPath();
-      c.moveTo(w * 0.08, h * 0.86); c.lineTo(w * 0.54, h * 0.86);
-      c.lineTo(w * 0.54, h * 0.62); c.lineTo(w * 0.94, h * 0.62);
+      c.moveTo(cx0 - gw * 0.44, cy0 + gh * 0.10);
+      c.lineTo(cx0, cy0 + gh * 0.33);
       c.stroke();
       c.setLineDash([]);
-      var bs = [
-        [0.10, 30, 30, 'rgba(79,191,125,.85)'],
-        [0.21, 46, 22, 'rgba(87,189,138,.8)'],
-        [0.30, 34, 26, 'rgba(90,144,207,.8)'],
-        [0.40, 58, 28, 'rgba(122,104,204,.75)'],
-        [0.51, 40, 22, 'rgba(176,139,58,.7)'],
-        [0.60, 30, 30, 'rgba(79,191,125,.6)'],
-        [0.71, 50, 24, 'rgba(111,164,230,.6)'],
-        [0.83, 36, 26, 'rgba(176,139,58,.5)']
-      ];
-      var foot = h * 0.84;
-      for (i = 0; i < bs.length; i++) {
-        var b = bs[i];
-        c.fillStyle = b[3];
-        c.fillRect(w * b[0], foot - b[2], b[1], b[2]);
-        c.fillStyle = 'rgba(255,255,255,.14)';
-        for (j = 0; j < 3; j++) c.fillRect(w * b[0] + 5 + j * 7, foot - b[2] + 5, 2.5, 2.5);
+
+      /* 等距小方块 */
+      function bx(x, y, bw, hgt, left, right, top) {
+        var hw2 = bw / 2, hh2 = bw / 4;
+        c.fillStyle = left;
+        c.beginPath();
+        c.moveTo(x - hw2, y); c.lineTo(x, y + hh2);
+        c.lineTo(x, y + hh2 - hgt); c.lineTo(x - hw2, y - hgt);
+        c.closePath(); c.fill();
+        c.fillStyle = right;
+        c.beginPath();
+        c.moveTo(x, y + hh2); c.lineTo(x + hw2, y);
+        c.lineTo(x + hw2, y - hgt); c.lineTo(x, y + hh2 - hgt);
+        c.closePath(); c.fill();
+        c.fillStyle = top;
+        c.beginPath();
+        c.moveTo(x - hw2, y - hgt); c.lineTo(x, y - hh2 - hgt);
+        c.lineTo(x + hw2, y - hgt); c.lineTo(x, y + hh2 - hgt);
+        c.closePath(); c.fill();
       }
-      c.fillStyle = 'rgba(234,246,255,.9)';
-      c.fillRect(0, h * 0.88, w, 1);
+
+      var r = w * 0.075;
+      bx(cx0 - r * 1.9, cy0 - gh * 0.10, r * 2.1, h * 0.20, '#1e4433', '#2f6a4d', '#54b681');
+      bx(cx0 - r * 0.1, cy0 - gh * 0.24, r * 2.3, h * 0.30, '#1a3c2e', '#286049', '#63c894');
+      bx(cx0 + r * 1.9, cy0 - gh * 0.06, r * 2.0, h * 0.16, '#1b3450', '#2b5075', '#5a90cf');
+      bx(cx0 - r * 1.4, cy0 + gh * 0.22, r * 2.0, h * 0.22, '#182f47', '#26476b', '#6fa4e6');
+      bx(cx0 + r * 0.9, cy0 + gh * 0.30, r * 1.9, h * 0.13, '#2b2551', '#3c3172', '#7a68cc');
+      bx(cx0 + r * 2.6, cy0 + gh * 0.36, r * 1.7, h * 0.10, '#3f3315', '#5a4a1f', '#b08b3a');
+
+      c.fillStyle = 'rgba(234,246,255,.75)';
+      c.fillRect(0, h * 0.90, w, 1);
     },
 
     create: function (host) {
