@@ -16,7 +16,7 @@ if errorlevel 1 (
   exit /b 1
 )
 
-copy /y "app\build\outputs\apk\release\app-release.apk" "..\QuiddreGame-1.1.0.apk" >nul
+copy /y "app\build\outputs\apk\release\app-release.apk" "..\QuiddreGame-1.1.5.apk" >nul
 echo.
-echo 完成：..\QuiddreGame-1.1.0.apk
+echo 完成：..\QuiddreGame-1.1.5.apk
 pause
