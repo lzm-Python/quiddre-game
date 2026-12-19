@@ -74,7 +74,7 @@
     name: '城语',
     tag: '经营',
     accent: '#4fbf7d',
-    desc: '48×48 的大城：接路、划地、拉服务，看它长到八千人',
+    desc: '48×48 的大城：接路、划地、拉服务，看它长到一万五千人',
     icon: function (c, w, h) {
       var i, j;
       c.fillStyle = 'rgba(79,191,125,.08)';
