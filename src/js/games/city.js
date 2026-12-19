@@ -1,11 +1,15 @@
-/* 城语 1.1.5 — 48×48 的城市：地价、通勤、覆盖、高密度 */
+/* 城语 2.0 — 48×48 的等距三维城市：地价、通勤、覆盖、高密度 */
 (function () {
   'use strict';
   var Q = window.Q;
 
-  var N = 48, T = 22;                       /* 48×48 格，一格 22px */
+  var N = 48;                               /* 48×48 格 */
+  var TW = 34, TH = 17;                     /* 等距菱形：宽 34、高 17（2:1） */
+  var hw = TW / 2, hh = TH / 2;
   var VX = 6, VY = 88, VW = 528, VH = 516;  /* 视口（相机窗口） */
-  var MW = N * T, MH = N * T;
+  var MW = N * TW, MH = N * TH;             /* 等距世界：1632 × 816 */
+  var CXW = N * TW / 2;
+  var HMAX = 78;                            /* 最高楼高，顶部留白用 */
 
   var EMPTY = 0, ROAD = 1, RES = 2, COM = 3, IND = 4, OFF = 5, PARK = 6,
     PWR = 7, WAT = 8, SCH = 9, HOS = 10, POL = 11, RESH = 12, COMH = 13, AVE = 14;
@@ -63,6 +67,23 @@
   PAINT[HOS] = ['#4d2029', '#e0708c'];
   PAINT[POL] = ['#1f3350', '#6d9ad8'];
 
+  /* 等距立面的三个面：左暗、右亮、顶最亮 */
+  function shade(hex, f) {
+    var r = parseInt(hex.substr(1, 2), 16), g = parseInt(hex.substr(3, 2), 16),
+      b = parseInt(hex.substr(5, 2), 16);
+    r = Math.min(255, Math.round(r * f)); g = Math.min(255, Math.round(g * f));
+    b = Math.min(255, Math.round(b * f));
+    return 'rgb(' + r + ',' + g + ',' + b + ')';
+  }
+  var PAINT3 = {};
+  (function () {
+    var kk;
+    for (kk in PAINT) {
+      if (!PAINT.hasOwnProperty(kk)) continue;
+      PAINT3[kk] = [shade(PAINT[kk][0], 1.15), shade(PAINT[kk][0], 1.62), PAINT[kk][1]];
+    }
+  })();
+
   function isRes(k) { return k === RES || k === RESH; }
   function isCom(k) { return k === COM || k === COMH; }
   function isJobK(k) { return k === COM || k === COMH || k === IND || k === OFF; }
@@ -74,7 +95,7 @@
     name: '城语',
     tag: '经营',
     accent: '#4fbf7d',
-    desc: '48×48 的大城：接路、划地、拉服务，看它长到一万五千人',
+    desc: '等距三维的 48×48 大城：接路、划地、拉服务，看它长到一万五千人',
     icon: function (c, w, h) {
       var i, j;
       c.fillStyle = 'rgba(79,191,125,.08)';
@@ -138,8 +159,9 @@
       var dR = 0.5, dC = 0.3, dI = 0.4, dO = -1;
       var income = 0, expense = 0;
       var dead = false, layer = 0, tool = 0;
+      var rot = 0;                              /* 视角：0/1/2/3 四个方向 */
       var camX = (MW - VW) / 2, camY = (MH - VH) / 2;
-      var hint = '先点“移动”拖地图看一看，再挑“路”从边缘铺进城', hintT = 9;
+      var hint = '按住地图就能拖；左上“转向”换视角，右上小地图跳着看', hintT = 9;
       var dirty = true;
 
       /* ---------------- 按钮布局 ---------------- */
@@ -154,7 +176,8 @@
         x2: { x: 408, y: 610, w: 32, h: 24 },
         layer: { x: 448, y: 610, w: 86, h: 24 },
         tax: { x: 448, y: 642, w: 86, h: 26 },
-        fresh: { x: 466, y: 932, w: 68, h: 20 }
+        fresh: { x: 466, y: 932, w: 68, h: 20 },
+        rot: { x: VX + 8, y: VY + 8, w: 54, h: 26 }
       };
       var MM = { x: VX + VW - 92, y: VY + 8, s: 84 };
 
@@ -531,18 +554,56 @@
 
       function after() { route(); recount(); dirty = true; save(); }
 
-      /* ---------------- 坐标 ---------------- */
+      /* ---------------- 坐标（等距） ---------------- */
+      /* 旋转后的格阵：idAt[ry*N+rx] = 逻辑格号，换视角只重算这张表 */
+      var idAt = new Int16Array(n), rxT = new Int16Array(n), ryT = new Int16Array(n);
+
+      function buildRot() {
+        var x, y, id, rx, ry;
+        for (y = 0; y < N; y++) {
+          for (x = 0; x < N; x++) {
+            id = y * N + x;
+            if (rot === 0) { rx = x; ry = y; }
+            else if (rot === 1) { rx = y; ry = N - 1 - x; }
+            else if (rot === 2) { rx = N - 1 - x; ry = N - 1 - y; }
+            else { rx = N - 1 - y; ry = x; }
+            rxT[id] = rx; ryT[id] = ry;
+            idAt[ry * N + rx] = id;
+          }
+        }
+        vDirty = true; mmDirty = true;
+      }
+
+      function cellX(id) { return (rxT[id] - ryT[id]) * hw + CXW; }
+      function cellY(id) { return (rxT[id] + ryT[id]) * hh + hh; }
+
+      function centerOn(x, y) {
+        var id = y * N + x;
+        camX = cellX(id) - VW / 2;
+        camY = cellY(id) - VH / 2;
+        clampCam(); vDirty = true;
+      }
+
+      /* 屏幕点 → 旋转格坐标（浮点） */
+      function scrToRot(px, py) {
+        var ax = px - VX + camX, ay = py - VY + camY;
+        var a = (ax - CXW) / hw, b = (ay - hh) / hh;
+        return { rx: (a + b) / 2, ry: (b - a) / 2 };
+      }
+
       function tileAt(px, py) {
         if (px < VX || py < VY || px >= VX + VW || py >= VY + VH) return null;
-        var x = Math.floor((px - VX + camX) / T);
-        var y = Math.floor((py - VY + camY) / T);
-        if (x < 0 || y < 0 || x >= N || y >= N) return null;
-        return { x: x, y: y };
+        var p = scrToRot(px, py);
+        var rx = Math.floor(p.rx), ry = Math.floor(p.ry);
+        if (rx < 0 || ry < 0 || rx >= N || ry >= N) return null;
+        var id = idAt[ry * N + rx];
+        if (id < 0) return null;
+        return { x: id % N, y: (id / N) | 0 };
       }
 
       function clampCam() {
         camX = Q.clamp(camX, 0, Math.max(0, MW - VW));
-        camY = Q.clamp(camY, 0, Math.max(0, MH - VH));
+        camY = Q.clamp(camY, -HMAX, Math.max(-HMAX, MH - VH));
       }
 
       /* ---------------- 输入 ---------------- */
@@ -565,12 +626,18 @@
           dirty = true; recount(); return;
         }
         if (hit(SB.fresh, px, py)) { fresh(); return; }
+        if (hit(SB.rot, px, py)) {
+          rot = (rot + 1) % 4;
+          buildRot();
+          hint = '转到第 ' + (rot + 1) + ' 个方向'; hintT = 1.4;
+          host.audio.blip(560, 0.05, 'triangle', 0.03);
+          return;
+        }
 
         if (px >= MM.x && py >= MM.y && px < MM.x + MM.s && py < MM.y + MM.s) {
-          var fx = (px - MM.x) / MM.s, fy = (py - MM.y) / MM.s;
-          camX = Q.clamp(fx * MW - VW / 2, 0, MW - VW);
-          camY = Q.clamp(fy * MH - VH / 2, 0, MH - VH);
-          vDirty = true;
+          var fx = Q.clamp((px - MM.x) / MM.s, 0, 0.999),
+            fy = Q.clamp((py - MM.y) / MM.s, 0, 0.999);
+          centerOn(Math.floor(fx * N), Math.floor(fy * N));
           return;
         }
 
@@ -621,7 +688,7 @@
         conn.fill(0); poll.fill(0); landv.fill(0); rdist.fill(0);
         money = 25000; month = 0; pop = 0; jobs = 0; hap = 70;
         dead = false; speed = 1; acc = 0; tax = 1;
-        camX = (MW - VW) / 2; camY = (MH - VH) / 2;
+        rot = 0; buildRot(); centerOn(N / 2, N / 2);
         dirty = true; save();
         hint = '新城开张，先从地图边缘接一条路进来'; hintT = 4;
         host.audio.blip(480, 0.09, 'triangle', 0.04);
@@ -673,212 +740,290 @@
             mc.fillRect(x * s, y * s, Math.ceil(s), Math.ceil(s));
           }
         }
-        var wx = camX / MW * MM.s, wy = camY / MH * MM.s;
-        var ww = VW / MW * MM.s, wh = VH / MH * MM.s;
-        mc.strokeStyle = 'rgba(255,255,255,.75)';
+        /* 相机看到的范围（等距下是斜的四边形） */
+        var cps = [[VX, VY], [VX + VW, VY], [VX + VW, VY + VH], [VX, VY + VH]];
+        mc.beginPath();
+        for (var ci = 0; ci < 4; ci++) {
+          var q2 = scrToRot(cps[ci][0], cps[ci][1]);
+          var lx2, ly2;
+          if (rot === 0) { lx2 = q2.rx; ly2 = q2.ry; }
+          else if (rot === 1) { lx2 = N - 1 - q2.ry; ly2 = q2.rx; }
+          else if (rot === 2) { lx2 = N - 1 - q2.rx; ly2 = N - 1 - q2.ry; }
+          else { lx2 = q2.ry; ly2 = N - 1 - q2.rx; }
+          var mx2 = Q.clamp(lx2, -1, N) * s, my2 = Q.clamp(ly2, -1, N) * s;
+          if (ci === 0) mc.moveTo(mx2, my2); else mc.lineTo(mx2, my2);
+        }
+        mc.closePath();
+        mc.strokeStyle = 'rgba(255,255,255,.8)';
         mc.lineWidth = 1;
-        mc.strokeRect(wx + .5, wy + .5, ww - 1, wh - 1);
+        mc.stroke();
         mmDirty = false;
       }
 
       var mmDirty = true;
 
+      /* ---------------- 绘制：等距三维 ---------------- */
+      function diamond(c, cx, cy, ins) {
+        c.beginPath();
+        c.moveTo(cx - hw + ins, cy);
+        c.lineTo(cx, cy - hh + ins * 0.55);
+        c.lineTo(cx + hw - ins, cy);
+        c.lineTo(cx, cy + hh - ins * 0.55);
+        c.closePath();
+      }
+
+      function oval(c, x, y, rx, ry) {
+        c.save(); c.translate(x, y); c.scale(1, ry / rx);
+        c.beginPath(); c.arc(0, 0, rx, 0, 6.2832); c.restore();
+      }
+
+      /* 一个立起来的方块：左面、右面、顶面 */
+      function box3(c, cx, cy, h, col, ins, lift) {
+        if (ins == null) ins = 3;
+        if (lift == null) lift = 0;
+        var lx = cx - hw + ins, rxp = cx + hw - ins;
+        var ty = cy - hh + ins * 0.55 - lift, by = cy + hh - ins * 0.55 - lift;
+        cy = cy - lift;
+        c.fillStyle = col[0];
+        c.beginPath();
+        c.moveTo(lx, cy); c.lineTo(cx, by); c.lineTo(cx, by - h); c.lineTo(lx, cy - h);
+        c.closePath(); c.fill();
+        c.fillStyle = col[1];
+        c.beginPath();
+        c.moveTo(cx, by); c.lineTo(rxp, cy); c.lineTo(rxp, cy - h); c.lineTo(cx, by - h);
+        c.closePath(); c.fill();
+        c.fillStyle = col[2];
+        c.beginPath();
+        c.moveTo(lx, cy - h); c.lineTo(cx, ty - h); c.lineTo(rxp, cy - h); c.lineTo(cx, by - h);
+        c.closePath(); c.fill();
+      }
+
       function drawMap() {
         var c = vx;
-        var x0 = Math.max(0, Math.floor(camX / T));
-        var x1 = Math.min(N - 1, Math.floor((camX + VW) / T));
-        var y0 = Math.max(0, Math.floor(camY / T));
-        var y1 = Math.min(N - 1, Math.floor((camY + VH) / T));
-        var x, y, id, k, l, px, py;
-
+        c.setTransform(1, 0, 0, 1, 0, 0);
+        c.clearRect(0, 0, VW, VH);
+        c.fillStyle = '#070d12';
+        c.fillRect(0, 0, VW, VH);
+        /* 缓冲只有 VW×VH，逻辑屏幕坐标整体平移进缓冲 */
         c.setTransform(1, 0, 0, 1, -VX, -VY);
-        c.clearRect(VX, VY, VW, VH);
-        c.fillStyle = '#0a1218';
-        c.fillRect(VX, VY, VW, VH);
-
         c.save();
-        c.beginPath();
-        c.rect(VX, VY, VW, VH);
-        c.clip();
+        c.beginPath(); c.rect(VX, VY, VW, VH); c.clip();
 
-        for (y = y0; y <= y1; y++) {
-          py = VY + y * T - camY;
-          for (x = x0; x <= x1; x++) {
-            px = VX + x * T - camX;
-            id = y * N + x;
-            c.fillStyle = tileHash(x, y) > 0.5 ? '#121c23' : '#111a20';
-            c.fillRect(px, py, T, T);
-          }
-        }
+        var d, rx, ry, r0, r1, id, k, l, cx, cy, hgt, p, x, y, hi, ins2;
 
-        c.strokeStyle = 'rgba(255,255,255,.045)';
-        c.lineWidth = 1;
-        for (x = x0; x <= x1 + 1; x++) {
-          px = VX + x * T - camX + .5;
-          c.beginPath(); c.moveTo(px, VY); c.lineTo(px, VY + VH); c.stroke();
-        }
-        for (y = y0; y <= y1 + 1; y++) {
-          py = VY + y * T - camY + .5;
-          c.beginPath(); c.moveTo(VX, py); c.lineTo(VX + VW, py); c.stroke();
-        }
-
-        for (y = y0; y <= y1; y++) {
-          py = VY + y * T - camY;
-          for (x = x0; x <= x1; x++) {
-            px = VX + x * T - camX;
-            id = y * N + x; k = kind[id]; l = lvl[id];
+        for (d = 0; d <= 2 * N - 2; d++) {
+          r0 = Math.max(0, d - (N - 1)); r1 = Math.min(N - 1, d);
+          for (rx = r0; rx <= r1; rx++) {
+            ry = d - rx;
+            cx = VX + (rx - ry) * hw + CXW - camX;
+            cy = VY + (rx + ry) * hh + hh - camY;
+            if (cx < VX - TW || cx > VX + VW + TW) continue;
+            if (cy < VY - HMAX - 20 || cy > VY + VH + TW) continue;
+            id = idAt[ry * N + rx];
+            if (id < 0) continue;
+            x = id % N; y = (id / N) | 0;
+            k = kind[id]; l = lvl[id];
 
             if (k === EMPTY) {
-              if (ruin[id]) {
-                c.fillStyle = 'rgba(120,120,120,.18)';
-                c.fillRect(px + 5, py + 12, T - 10, 5);
-                c.fillRect(px + 8, py + 7, 5, 5);
-              }
+              c.fillStyle = tileHash(x, y) > 0.5 ? '#121e26' : '#101b22';
+              diamond(c, cx, cy, 0); c.fill();
+              c.strokeStyle = 'rgba(120,170,200,.07)';
+              c.lineWidth = 1;
+              diamond(c, cx, cy, 0.5); c.stroke();
               continue;
             }
 
+            /* 路：菱形 + 朝连通方向的引线 */
             if (isRoad(k)) {
               var ave = k === AVE;
-              c.fillStyle = ave ? '#3b4252' : '#2f3a4a';
-              c.fillRect(px, py, T, T);
-              if (ave) {
-                c.fillStyle = 'rgba(255,255,255,.06)';
-                c.fillRect(px, py, T, 2);
-                c.fillRect(px, py + T - 2, T, 2);
-              }
-              var lr = (x > 0 && isRoad(kind[id - 1])) || (x < N - 1 && isRoad(kind[id + 1]));
-              var ud = (y > 0 && isRoad(kind[id - N])) || (y < N - 1 && isRoad(kind[id + N]));
-              c.strokeStyle = conn[id] ? (ave ? 'rgba(255,214,107,.75)' : 'rgba(255,214,107,.42)')
-                : 'rgba(255,255,255,.10)';
-              c.lineWidth = ave ? 1.8 : 1.3;
-              c.setLineDash([4, 5]);
-              c.beginPath();
-              if (lr) { c.moveTo(px, py + T / 2); c.lineTo(px + T, py + T / 2); }
-              if (ud) { c.moveTo(px + T / 2, py); c.lineTo(px + T / 2, py + T); }
-              c.stroke();
-              c.setLineDash([]);
-              continue;
-            }
-
-            if (k === PARK) {
-              c.fillStyle = '#16301f';
-              c.fillRect(px + 1, py + 1, T - 2, T - 2);
-              var tg = tileHash(x + 7, y + 3);
-              c.fillStyle = '#3d9a63';
-              c.beginPath(); c.arc(px + 7 + tg * 4, py + 8, 3.6, 0, 6.2832); c.fill();
-              c.beginPath(); c.arc(px + 14, py + 15 - tg * 3, 3, 0, 6.2832); c.fill();
-              continue;
-            }
-            if (k === PWR) {
-              c.fillStyle = '#241f10';
-              c.fillRect(px + 1, py + 1, T - 2, T - 2);
-              c.strokeStyle = 'rgba(255,214,107,.85)';
-              c.lineWidth = 1.8;
-              c.beginPath();
-              c.moveTo(px + 12, py + 4); c.lineTo(px + 8, py + 12);
-              c.lineTo(px + 13, py + 12); c.lineTo(px + 9, py + 19);
-              c.stroke();
-              continue;
-            }
-            if (k === WAT) {
-              c.fillStyle = '#0f2a36';
-              c.fillRect(px + 1, py + 1, T - 2, T - 2);
-              c.strokeStyle = 'rgba(88,200,224,.85)';
-              c.lineWidth = 1.6;
-              c.beginPath(); c.arc(px + T / 2, py + T / 2, 6, 0, 6.2832); c.stroke();
-              c.beginPath(); c.arc(px + T / 2, py + T / 2, 2.6, 0, 6.2832); c.stroke();
-              continue;
-            }
-
-            var p = PAINT[k] || ['#333', '#888'];
-            var high = (k === RESH || k === COMH || k === OFF);
-            var hgt = Math.min(high ? 19 : 14, 3 + l * (high ? 4.6 : 3.4) + tileHash(x * 3 + 1, y * 5 + 2) * 2.4);
-            if (l === 0) hgt = 0;
-
-            c.fillStyle = 'rgba(255,255,255,.04)';
-            c.fillRect(px + 1, py + 1, T - 2, T - 2);
-
-            if (l === 0 && isZone(k)) {
-              c.strokeStyle = 'rgba(255,255,255,.18)';
+              c.fillStyle = ave ? '#4b5568' : '#3c4657';
+              diamond(c, cx, cy, 0); c.fill();
+              c.strokeStyle = 'rgba(255,255,255,.10)';
               c.lineWidth = 1;
-              c.setLineDash([3, 3]);
-              c.strokeRect(px + 4.5, py + 4.5, T - 9, T - 9);
-              c.setLineDash([]);
+              diamond(c, cx, cy, 2.6); c.stroke();
+              c.strokeStyle = ave ? 'rgba(255,214,107,.72)' : 'rgba(196,212,230,.4)';
+              c.lineWidth = ave ? 2.2 : 1.3;
+              c.beginPath();
+              if (x > 0 && isRoad(kind[id - 1])) { c.moveTo(cx, cy); c.lineTo(cx - hw / 2, cy - hh / 2); }
+              if (x < N - 1 && isRoad(kind[id + 1])) { c.moveTo(cx, cy); c.lineTo(cx + hw / 2, cy + hh / 2); }
+              if (y > 0 && isRoad(kind[id - N])) { c.moveTo(cx, cy); c.lineTo(cx + hw / 2, cy - hh / 2); }
+              if (y < N - 1 && isRoad(kind[id + N])) { c.moveTo(cx, cy); c.lineTo(cx - hw / 2, cy + hh / 2); }
+              c.stroke();
+              if (ave) {
+                c.fillStyle = 'rgba(255,214,107,.85)';
+                c.beginPath(); c.arc(cx, cy, 2, 0, 6.2832); c.fill();
+              }
               continue;
             }
-            if (ruin[id]) {
-              c.fillStyle = 'rgba(90,90,90,.5)';
-              c.fillRect(px + 4, py + 10, T - 8, T - 14);
-              c.fillStyle = 'rgba(140,140,140,.5)';
-              c.fillRect(px + 6, py + 7, 5, 5);
-              c.fillRect(px + 13, py + 9, 4, 4);
+
+            /* 公园：草地 + 树 */
+            if (k === PARK) {
+              c.fillStyle = '#13291d'; diamond(c, cx, cy, 0); c.fill();
+              c.fillStyle = '#245f3e'; diamond(c, cx, cy, 2); c.fill();
+              var tg = tileHash(x + 5, y + 9), ti, ox, oy;
+              for (ti = 0; ti < 3; ti++) {
+                ox = (ti - 1) * 6.5 + (tg - 0.5) * 4;
+                oy = (ti % 2 ? 3 : -2.5) + (tg - 0.5) * 3;
+                c.fillStyle = 'rgba(0,0,0,.3)';
+                oval(c, cx + ox + 1.5, cy + oy + 3.5, 4, 2); c.fill();
+                c.fillStyle = ti === 1 ? '#48ad6e' : '#3c9560';
+                c.beginPath(); c.arc(cx + ox, cy + oy, 4, 0, 6.2832); c.fill();
+                c.fillStyle = 'rgba(255,255,255,.15)';
+                c.beginPath(); c.arc(cx + ox - 1.3, cy + oy - 1.5, 1.5, 0, 6.2832); c.fill();
+              }
               continue;
             }
 
-            c.fillStyle = 'rgba(0,0,0,.4)';
-            c.fillRect(px + 5, py + T - 4, T - 9, 3);
+            /* 电站、水塔、学校、医院、警局：矮块 + 屋顶标记 */
+            if (k === PWR || k === WAT || k === SCH || k === HOS || k === POL) {
+              c.fillStyle = '#0f1a21'; diamond(c, cx, cy, 0); c.fill();
+              c.fillStyle = 'rgba(0,0,0,.35)';
+              diamond(c, cx, cy + 2, 3); c.fill();
+              hgt = k === PWR ? 17 : (k === HOS ? 15 : 12);
+              box3(c, cx, cy, hgt, PAINT3[k], 4);
+              var ry2 = cy - hgt;
+              if (k === PWR) {
+                c.fillStyle = '#ffe08a';
+                c.beginPath();
+                c.moveTo(cx - 1, ry2 - 5.5); c.lineTo(cx - 4, ry2 + 0.5);
+                c.lineTo(cx - 0.5, ry2 + 0.5); c.lineTo(cx - 2, ry2 + 5.5);
+                c.lineTo(cx + 4, ry2 - 1); c.lineTo(cx + 0.5, ry2 - 1);
+                c.closePath(); c.fill();
+              } else if (k === WAT) {
+                c.strokeStyle = '#9fe6f4'; c.lineWidth = 1.6;
+                c.beginPath(); c.arc(cx, ry2, 4, 0, 6.2832); c.stroke();
+                c.beginPath(); c.arc(cx, ry2, 1.6, 0, 6.2832); c.stroke();
+              } else if (k === HOS) {
+                c.fillStyle = '#ffd9e2';
+                c.fillRect(cx - 1, ry2 - 4, 2, 8);
+                c.fillRect(cx - 4, ry2 - 1, 8, 2);
+              } else if (k === SCH) {
+                c.fillStyle = 'rgba(220,255,250,.8)';
+                c.fillRect(cx - 4, ry2 - 2.5, 8, 5);
+                c.fillStyle = 'rgba(30,70,70,.6)';
+                c.fillRect(cx - 0.6, ry2 - 2.5, 1.2, 5);
+              } else {
+                c.strokeStyle = 'rgba(200,222,255,.85)'; c.lineWidth = 1.4;
+                c.beginPath(); c.arc(cx, ry2, 3.4, 0, 6.2832); c.stroke();
+                c.fillStyle = 'rgba(200,222,255,.85)';
+                c.beginPath(); c.arc(cx, ry2, 1.2, 0, 6.2832); c.fill();
+              }
+              continue;
+            }
 
-            /* 楼体：底面 + 立面 */
-            c.fillStyle = p[0];
-            c.fillRect(px + 4, py + 6, T - 8, T - 7);
-            c.fillRect(px + 4, py + 6 - hgt, T - 8, hgt);
-            /* 左右两道明暗，撑出体积 */
-            c.fillStyle = 'rgba(0,0,0,.28)';
-            c.fillRect(px + 4, py + 6 - hgt, 2, hgt);
-            c.fillStyle = 'rgba(255,255,255,.12)';
-            c.fillRect(px + T - 6, py + 6 - hgt, 2, hgt);
-            /* 屋顶 */
-            c.fillStyle = p[1];
-            c.fillRect(px + 4, py + 5 - hgt, T - 8, 4);
+            /* 住宅 / 商业 / 工业 / 办公 */
+            c.fillStyle = '#0f1a21'; diamond(c, cx, cy, 0); c.fill();
 
-            if (l >= 2 && hgt > 8) {
-              c.fillStyle = 'rgba(255,240,200,.55)';
-              c.fillRect(px + 8, py + 10 - hgt, 2, 2);
-              c.fillRect(px + 13, py + 10 - hgt, 2, 2);
-              if (hgt > 14) {
-                c.fillRect(px + 8, py + 16 - hgt, 2, 2);
-                c.fillRect(px + 13, py + 16 - hgt, 2, 2);
+            p = PAINT3[k] || ['#2a2a2a', '#393939', '#666666'];
+            hi = (k === RESH || k === COMH || k === OFF);
+            ins2 = l === 0 ? 5 : 3;
+
+            if (l === 0) {
+              c.fillStyle = 'rgba(0,0,0,.35)';
+              diamond(c, cx, cy + 1, ins2); c.fill();
+              c.strokeStyle = p[2]; c.globalAlpha = 0.5; c.lineWidth = 1;
+              c.setLineDash([4, 4]);
+              diamond(c, cx, cy, ins2); c.stroke();
+              c.setLineDash([]); c.globalAlpha = 1;
+              continue;
+            }
+
+            hgt = Math.min(hi ? 56 : 34,
+              6 + l * (hi ? 12 : 7.5) + tileHash(x * 3 + 1, y * 5 + 2) * 9);
+
+            c.fillStyle = 'rgba(0,0,0,.34)';
+            diamond(c, cx, cy + 2.2, 2.5); c.fill();
+
+            var th = tileHash(x * 5 + 3, y * 7 + 1);
+            ins2 = hi ? (3 + (th > 0.62 ? 1 : 0)) : (3.6 + th * 1.8);
+            box3(c, cx, cy, hgt, p, ins2);
+
+            /* 高楼再叠一层退台，天际线不至于全是方板 */
+            if (l >= 3 && hgt > 24) {
+              box3(c, cx, cy, hgt * 0.3, p, ins2 + 5.5, hgt);
+            }
+
+            /* 右立面开窗 */
+            if (hgt > 13) {
+              c.fillStyle = 'rgba(255,242,208,.40)';
+              var wy2 = cy + hh - 8;
+              var stop = cy - hgt + 6;
+              while (wy2 > stop) {
+                c.fillRect(cx + 3, wy2, 3, 2);
+                c.fillRect(cx + 9, wy2, 3, 2);
+                wy2 -= 7;
               }
             }
 
-            if (age[id] > 70) {
-              c.fillStyle = 'rgba(20,20,20,' + Math.min(0.45, (age[id] - 70) / 140) + ')';
-              c.fillRect(px + 4, py + 5 - hgt, T - 8, T - 3 + hgt);
+            /* 楼越老越暗 */
+            if (age[id] > 90) {
+              c.globalAlpha = Math.min(0.38, (age[id] - 90) / 200);
+              c.fillStyle = '#0a0f13';
+              diamond(c, cx, cy, 3); c.fill();
+              c.globalAlpha = 1;
             }
           }
         }
 
-        /* 图层 */
-        if (layer === 1) {
-          for (y = y0; y <= y1; y++) {
-            for (x = x0; x <= x1; x++) {
-              id = y * N + x;
-              if (kind[id] === EMPTY || isRoad(kind[id]) || kind[id] === PWR) continue;
-              px = VX + x * T - camX; py = VY + y * T - camY;
-              c.fillStyle = (pwrSup < pwrNeed) ? 'rgba(255,92,138,.16)' : 'rgba(255,214,107,.10)';
-              c.fillRect(px, py, T, T);
-            }
-          }
-        } else if (layer === 2) {
-          for (y = y0; y <= y1; y++) {
-            for (x = x0; x <= x1; x++) {
-              var pv = poll[y * N + x];
-              if (pv < 0.05) continue;
-              px = VX + x * T - camX; py = VY + y * T - camY;
-              c.fillStyle = 'rgba(160,90,220,' + Math.min(0.42, pv * 0.3) + ')';
-              c.fillRect(px, py, T, T);
-            }
-          }
-        } else if (layer === 3) {
-          for (y = y0; y <= y1; y++) {
-            for (x = x0; x <= x1; x++) {
-              id = y * N + x;
-              px = VX + x * T - camX; py = VY + y * T - camY;
-              var lv2 = landv[id];
-              c.fillStyle = 'rgba(' + Math.round(60 + lv2 * 60) + ',' +
-                Math.round(90 + lv2 * 120) + ',' + Math.round(140 - lv2 * 60) + ',' +
-                (0.10 + lv2 * 0.28) + ')';
-              c.fillRect(px, py, T, T);
+        /* 地图边界 + 四边入口箭头 */
+        var bx = VX + CXW - camX, byTop = VY - camY, byMid = VY + MH / 2 - camY,
+          byBot = VY + MH - camY;
+        c.strokeStyle = 'rgba(150,195,220,.26)';
+        c.lineWidth = 2;
+        c.beginPath();
+        c.moveTo(bx, byTop);
+        c.lineTo(VX + MW - camX, byMid);
+        c.lineTo(bx, byBot);
+        c.lineTo(VX - camX, byMid);
+        c.closePath(); c.stroke();
+
+        var mids = [[24, 0], [N - 1, 24], [24, N - 1], [0, 24]], mi;
+        for (mi = 0; mi < 4; mi++) {
+          var midId = idAt[mids[mi][1] * N + mids[mi][0]];
+          if (midId < 0) continue;
+          var mcx = (rxT[midId] - ryT[midId]) * hw + CXW - camX;
+          var mcy = (rxT[midId] + ryT[midId]) * hh + hh - camY;
+          var dvx = mcx - (CXW - camX), dvy = mcy - (MH / 2 - camY);
+          var dl = Math.sqrt(dvx * dvx + dvy * dvy) || 1;
+          var ux = -dvx / dl, uy = -dvy / dl;   /* 指向城内 */
+          var axp = VX + mcx - ux * 15, ayp = VY + mcy - uy * 15;
+          var pxp = -uy, pyp = ux;
+          c.fillStyle = 'rgba(255,214,107,.8)';
+          c.beginPath();
+          c.moveTo(axp + ux * 8, ayp + uy * 8);
+          c.lineTo(axp - ux * 3 + pxp * 5.5, ayp - uy * 3 + pyp * 5.5);
+          c.lineTo(axp - ux * 3 - pxp * 5.5, ayp - uy * 3 - pyp * 5.5);
+          c.closePath(); c.fill();
+        }
+
+        /* 图层覆盖 */
+        if (layer) {
+          for (d = 0; d <= 2 * N - 2; d++) {
+            r0 = Math.max(0, d - (N - 1)); r1 = Math.min(N - 1, d);
+            for (rx = r0; rx <= r1; rx++) {
+              ry = d - rx;
+              cx = VX + (rx - ry) * hw + CXW - camX;
+              cy = VY + (rx + ry) * hh + hh - camY;
+              if (cx < VX - TW || cx > VX + VW + TW) continue;
+              if (cy < VY - HMAX - 20 || cy > VY + VH + TW) continue;
+              id = idAt[ry * N + rx];
+              if (id < 0) continue;
+              k = kind[id];
+              if (layer !== 3 && (k === EMPTY || isRoad(k))) continue;
+              if (layer === 1) {
+                if (k === EMPTY || isRoad(k) || k === PWR) continue;
+                c.fillStyle = (pwrSup < pwrNeed) ? 'rgba(255,92,138,.15)' : 'rgba(255,214,107,.09)';
+              } else if (layer === 2) {
+                var pv = poll[id];
+                if (pv < 0.05) continue;
+                c.fillStyle = 'rgba(160,90,220,' + Math.min(0.42, pv * 0.3) + ')';
+              } else {
+                var lv2 = landv[id];
+                c.fillStyle = 'rgba(' + Math.round(60 + lv2 * 60) + ',' +
+                  Math.round(90 + lv2 * 120) + ',' + Math.round(140 - lv2 * 60) + ',' +
+                  (0.10 + lv2 * 0.28) + ')';
+              }
+              diamond(c, cx, cy, 1); c.fill();
             }
           }
         }
@@ -947,6 +1092,11 @@
         Q.text(c, ['图层', '电力', '污染', '地价'][layer],
           SB.layer.x + SB.layer.w / 2, SB.layer.y + SB.layer.h / 2, 10.5,
           layer ? '#c9a8ff' : '#7f8ea3', 'center', 600);
+
+        Q.panel(c, SB.rot.x, SB.rot.y, SB.rot.w, SB.rot.h, 6,
+          'rgba(255,255,255,.07)', 'rgba(255,255,255,.14)');
+        Q.text(c, '转向 ' + (rot + 1) + '/4', SB.rot.x + SB.rot.w / 2, SB.rot.y + SB.rot.h / 2,
+          10.5, '#cfe0f2', 'center', 600);
 
         Q.panel(c, SB.tax.x, SB.tax.y, SB.tax.w, SB.tax.h, 6,
           tax === 2 ? 'rgba(255,92,138,.14)' : 'rgba(255,255,255,.05)', 'rgba(255,255,255,.08)');
@@ -1049,22 +1199,25 @@
 
         if (host.pointer.down) {
           var cell = tileAt(host.pointer.x, host.pointer.y);
-          if (cell) {
-            var px = VX + cell.x * T - camX, py = VY + cell.y * T - camY;
-            c.strokeStyle = 'rgba(234,246,255,.7)';
-            c.lineWidth = 1.5;
-            c.strokeRect(px + .5, py + .5, T - 1, T - 1);
+          if (cell && TOOLS[tool] && TOOLS[tool].k !== HAND) {
+            var hid = cell.y * N + cell.x;
+            var hpx = VX + cellX(hid) - camX, hpy = VY + cellY(hid) - camY;
+            c.strokeStyle = 'rgba(234,246,255,.85)';
+            c.lineWidth = 1.6;
+            diamond(c, hpx, hpy, 1); c.stroke();
           }
         }
       }
 
       /* ---------------- 启动 ---------------- */
       var loaded = load();
+      buildRot();
+      if (!loaded) centerOn(N / 2, 9);
       clampCam();
       route();
       recount();
       if (!loaded) {
-        hint = '48×48 的大城，四边都有入口；先“移动”看看全图';
+        hint = '等距大城，四边有入口；按住地图拖，右上小地图跳，左上“转向”换视角';
         hintT = 10;
       } else {
         hint = '接着上次的城，第 ' + month + ' 月';
