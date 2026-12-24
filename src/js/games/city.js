@@ -6,13 +6,14 @@
   var N = 48;                               /* 48×48 格 */
   var TW = 34, TH = 17;                     /* 等距菱形：宽 34、高 17（2:1） */
   var hw = TW / 2, hh = TH / 2;
-  var VX = 6, VY = 88, VW = 528, VH = 516;  /* 视口（相机窗口） */
+  var VX = 6, VY = 88, VW = 528, VH = 540;  /* 视口（相机窗口） */
   var MW = N * TW, MH = N * TH;             /* 等距世界：1632 × 816 */
   var CXW = N * TW / 2;
   var HMAX = 78;                            /* 最高楼高，顶部留白用 */
 
   var EMPTY = 0, ROAD = 1, RES = 2, COM = 3, IND = 4, OFF = 5, PARK = 6,
-    PWR = 7, WAT = 8, SCH = 9, HOS = 10, POL = 11, RESH = 12, COMH = 13, AVE = 14;
+    PWR = 7, WAT = 8, SCH = 9, HOS = 10, POL = 11, RESH = 12, COMH = 13, AVE = 14,
+    WATER = 15, HILL = 16, BRIDGE = 17, BUS = 18, METRO = 19;
   var BULL = 99, HAND = 98;
 
   /* 每级容量：低密度三层，高密度四层 */
@@ -47,6 +48,8 @@
     { k: SCH, n: '学校', c: 800, need: 300 },
     { k: HOS, n: '医院', c: 1400, need: 900 },
     { k: POL, n: '警局', c: 700, need: 500 },
+    { k: BUS, n: '公交站', c: 240, need: 400 },
+    { k: METRO, n: '地铁站', c: 1500, need: 3000 },
     { k: BULL, n: '拆除', c: 15 },
     { k: HAND, n: '移动', c: 0 }
   ];
@@ -66,6 +69,11 @@
   PAINT[SCH] = ['#1f4f4b', '#46c2b4'];
   PAINT[HOS] = ['#4d2029', '#e0708c'];
   PAINT[POL] = ['#1f3350', '#6d9ad8'];
+  PAINT[BUS] = ['#20364f', '#5f9ad4'];
+  PAINT[METRO] = ['#173a38', '#46c2b4'];
+  PAINT[WATER] = ['#103347', '#2d7f9c'];
+  PAINT[HILL] = ['#3a3327', '#6d5f45'];
+  PAINT[BRIDGE] = ['#39404e', '#7c8898'];
 
   /* 等距立面的三个面：左暗、右亮、顶最亮 */
   function shade(hex, f) {
@@ -88,14 +96,18 @@
   function isCom(k) { return k === COM || k === COMH; }
   function isJobK(k) { return k === COM || k === COMH || k === IND || k === OFF; }
   function isZone(k) { return k === RES || k === RESH || k === COM || k === COMH || k === IND || k === OFF; }
-  function isRoad(k) { return k === ROAD || k === AVE; }
+  function isRoad(k) { return k === ROAD || k === AVE; }     /* 平的陆路，不含桥 */
+  function isWay(k) { return k === ROAD || k === AVE || k === BRIDGE; }  /* 车能走的 */
+  function isWet(k) { return k === WATER || k === BRIDGE; }
+  /* 站点：公交/地铁，靠路生效 */
+  function isStop(k) { return k === BUS || k === METRO; }
 
   Q.add({
     id: 'city',
     name: '城语',
     tag: '经营',
     accent: '#4fbf7d',
-    desc: '等距三维的 48×48 大城：接路、划地、拉服务，看它长到一万五千人',
+    desc: '等距三维 48×48 大城：河与山、桥、公交地铁、昼夜，看它长到一万五千人',
     icon: function (c, w, h) {
       var cx0 = w / 2, cy0 = h * 0.54;
       var gw = w * 0.84, gh = gw * 0.5;
@@ -171,11 +183,15 @@
       var covP = new Uint8Array(n), covS = new Uint8Array(n),
         covH = new Uint8Array(n), covO = new Uint8Array(n);
       var commute = new Float32Array(n);
+      var wtr = new Float32Array(n);
+      var busCov = new Uint8Array(n), metCov = new Uint8Array(n);
 
       var money = 25000, month = 0, speed = 1, acc = 0, tax = 1;
       var pop = 0, jobs = 0, jobsC = 0, jobsI = 0, jobsO = 0;
       var hap = 70, unemp = 0, avgLV = 0, avgComm = 0;
       var pwrNeed = 0, pwrSup = 0, watNeed = 0, watSup = 0;
+      var nBus = 0, nMet = 0;
+      var tod = 0.42;   /* 一天中的时刻：0 半夜 0.25 日出 0.5 正午 0.75 日落 */
       var dR = 0.5, dC = 0.3, dI = 0.4, dO = -1;
       var income = 0, expense = 0;
       var dead = false, layer = 0, tool = 0;
@@ -187,16 +203,16 @@
       /* ---------------- 按钮布局 ---------------- */
       var BTN = [], i;
       for (i = 0; i < TOOLS.length; i++) {
-        var col = i % 4, row = Math.floor(i / 4);
-        BTN.push({ x: 5 + col * 133, y: 688 + row * 62, w: 126, h: 56, t: TOOLS[i] });
+        var col = i % 6, row = Math.floor(i / 6);
+        BTN.push({ x: 4 + col * 89, y: 716 + row * 52, w: 86, h: 48, t: TOOLS[i] });
       }
       var SB = {
-        pause: { x: 336, y: 610, w: 32, h: 24 },
-        x1: { x: 372, y: 610, w: 32, h: 24 },
-        x2: { x: 408, y: 610, w: 32, h: 24 },
-        layer: { x: 448, y: 610, w: 86, h: 24 },
-        tax: { x: 448, y: 642, w: 86, h: 26 },
-        fresh: { x: 466, y: 932, w: 68, h: 20 },
+        pause: { x: 336, y: 634, w: 32, h: 24 },
+        x1: { x: 372, y: 634, w: 32, h: 24 },
+        x2: { x: 408, y: 634, w: 32, h: 24 },
+        layer: { x: 448, y: 634, w: 86, h: 24 },
+        tax: { x: 448, y: 666, w: 86, h: 26 },
+        fresh: { x: 466, y: 898, w: 68, h: 24 },
         rot: { x: VX + 8, y: VY + 8, w: 54, h: 26 }
       };
       var MM = { x: VX + VW - 92, y: VY + 8, s: 84 };
@@ -205,11 +221,15 @@
       mm.width = MM.s; mm.height = MM.s;
       var mc = mm.getContext('2d');
 
-      /* 视口缓冲：只有脏了或相机移动才重画 */
-      var vc = document.createElement('canvas');
-      vc.width = VW; vc.height = VH;
-      var vx = vc.getContext('2d');
-      var vDirty = true;
+      /* 两层缓冲：地表层（地面/水/路/投影）随时辰重画，楼体层只在改动时重画 */
+      var gcv = document.createElement('canvas');
+      gcv.width = VW; gcv.height = VH;
+      var gc = gcv.getContext('2d');
+      var fcv = document.createElement('canvas');
+      fcv.width = VW; fcv.height = VH;
+      var fc = fcv.getContext('2d');
+      var vDirty = true, gDirty = true, lastTB = -1;
+      var lit = [], lamps = [];   /* 夜景：楼窗与大道灯，随楼体层一起重建 */
 
       /* ---------------- 存档 ---------------- */
       function save() {
@@ -217,7 +237,8 @@
           localStorage.setItem(SAVE_KEY, JSON.stringify({
             v: 2, k: Array.prototype.slice.call(kind), l: Array.prototype.slice.call(lvl),
             a: Array.prototype.slice.call(age), r: Array.prototype.slice.call(ruin),
-            m: money, t: month, x: Math.round(camX), y: Math.round(camY), tx: tax
+            m: money, t: month, x: Math.round(camX), y: Math.round(camY), tx: tax,
+            td: Math.round(tod * 1000) / 1000
           }));
         } catch (e) {}
       }
@@ -235,10 +256,50 @@
           money = isFinite(o.m) ? o.m : 25000;
           month = o.t | 0;
           tax = o.tx | 0;
+          if (isFinite(o.td)) tod = o.td;
           if (isFinite(o.x)) camX = o.x;
           if (isFinite(o.y)) camY = o.y;
           return true;
         } catch (e) { return false; }
+      }
+
+      /* ---------------- 地形：河、山 ---------------- */
+      function genTerrain() {
+        var x, y, i, wc, dd, ddx, ddy;
+        /* 一条从北边进来、往南流走的河，宽两三格，两岸弯着走 */
+        var base = 9 + Math.floor(Math.random() * 4), prev = base, cur = base;
+        for (y = 0; y < N; y++) {
+          var step = Math.random() < 0.55 ? 0 : (Math.random() < 0.5 ? -1 : 1);
+          cur = Q.clamp(cur + step, base - 4, base + 6);
+          wc = 2 + (tileHash(y, 7) > 0.5 ? 1 : 0);
+          var lo = Math.min(prev, cur), hi = Math.max(prev, cur);
+          for (x = lo; x <= hi + wc - 1; x++) {
+            if (x < 1 || x >= N - 1) continue;
+            if (kind[y * N + x] === EMPTY) kind[y * N + x] = WATER;
+          }
+          prev = cur;
+        }
+        /* 东南角一片山，边缘用噪声打散 */
+        var hcx = 41, hcy = 39;
+        for (y = 0; y < N; y++) {
+          for (x = 0; x < N; x++) {
+            if (kind[y * N + x] !== EMPTY) continue;
+            ddx = x - hcx; ddy = y - hcy;
+            dd = Math.sqrt(ddx * ddx + ddy * ddy) + tileHash(x * 7 + 3, y * 5 + 9) * 2.2;
+            if (dd < 5.6) kind[y * N + x] = HILL;
+          }
+        }
+        /* 西北再点一小块孤山，地图不至于一边空 */
+        for (var k2 = 0; k2 < 9; k2++) {
+          x = 4 + Math.floor(Math.random() * 5);
+          y = 5 + Math.floor(Math.random() * 5);
+          if (kind[y * N + x] === EMPTY) kind[y * N + x] = HILL;
+        }
+      }
+
+      function hasTerrain() {
+        for (var u = 0; u < n; u++) if (kind[u] === WATER || kind[u] === HILL) return true;
+        return false;
       }
 
       /* ---------------- 路网连通 ---------------- */
@@ -249,16 +310,16 @@
           for (x = 0; x < N; x++) {
             if (x !== 0 && y !== 0 && x !== N - 1 && y !== N - 1) continue;
             id = y * N + x;
-            if (isRoad(kind[id])) { conn[id] = 1; q.push(id); }
+            if (isWay(kind[id])) { conn[id] = 1; q.push(id); }
           }
         }
         while (head < q.length) {
           id = q[head++];
           x = id % N; y = (id / N) | 0;
-          if (x > 0) { t2 = id - 1; if (!conn[t2] && isRoad(kind[t2])) { conn[t2] = 1; q.push(t2); } }
-          if (x < N - 1) { t2 = id + 1; if (!conn[t2] && isRoad(kind[t2])) { conn[t2] = 1; q.push(t2); } }
-          if (y > 0) { t2 = id - N; if (!conn[t2] && isRoad(kind[t2])) { conn[t2] = 1; q.push(t2); } }
-          if (y < N - 1) { t2 = id + N; if (!conn[t2] && isRoad(kind[t2])) { conn[t2] = 1; q.push(t2); } }
+          if (x > 0) { t2 = id - 1; if (!conn[t2] && isWay(kind[t2])) { conn[t2] = 1; q.push(t2); } }
+          if (x < N - 1) { t2 = id + 1; if (!conn[t2] && isWay(kind[t2])) { conn[t2] = 1; q.push(t2); } }
+          if (y > 0) { t2 = id - N; if (!conn[t2] && isWay(kind[t2])) { conn[t2] = 1; q.push(t2); } }
+          if (y < N - 1) { t2 = id + N; if (!conn[t2] && isWay(kind[t2])) { conn[t2] = 1; q.push(t2); } }
         }
       }
 
@@ -274,10 +335,10 @@
           for (x = 0; x < N; x++) {
             id = y * N + x;
             if (!isJobK(kind[id]) || lvl[id] === 0) continue;
-            if (x > 0 && isRoad(kind[id - 1])) push(id - 1, 0);
-            if (x < N - 1 && isRoad(kind[id + 1])) push(id + 1, 0);
-            if (y > 0 && isRoad(kind[id - N])) push(id - N, 0);
-            if (y < N - 1 && isRoad(kind[id + N])) push(id + N, 0);
+            if (x > 0 && isWay(kind[id - 1])) push(id - 1, 0);
+            if (x < N - 1 && isWay(kind[id + 1])) push(id + 1, 0);
+            if (y > 0 && isWay(kind[id - N])) push(id - N, 0);
+            if (y < N - 1 && isWay(kind[id + N])) push(id + N, 0);
           }
         }
         function push(t, d) {
@@ -299,8 +360,8 @@
               else if (nb === 1) { if (x === N - 1) continue; t2 = id + 1; }
               else if (nb === 2) { if (y === 0) continue; t2 = id - N; }
               else { if (y === N - 1) continue; t2 = id + N; }
-              if (!conn[t2] || !isRoad(kind[t2])) continue;
-              nd = b + (kind[t2] === AVE ? 3 : W);
+              if (!conn[t2] || !isWay(kind[t2])) continue;
+              nd = b + (kind[t2] === AVE ? 3 : (kind[t2] === BRIDGE ? 7 : W));
               if (nd < rdist[t2] && nd <= maxUnits) push(t2, nd);
             }
           }
@@ -311,10 +372,12 @@
       function recount() {
         var p = 0, jC = 0, jI = 0, jO = 0, pr = 0, wr = 0, ps = 0, ws = 0;
         var parkT = 0, scN = 0, hsN = 0, poN = 0, rd = 0, av = 0, pw = 0, wt = 0;
-        var x, y, id, k, l;
+        var bg = 0, x, y, id, k, l;
 
         poll.fill(0);
         covP.fill(0); covS.fill(0); covH.fill(0); covO.fill(0);
+        wtr.fill(0); busCov.fill(0); metCov.fill(0);
+        nBus = 0; nMet = 0;
 
         for (y = 0; y < N; y++) {
           for (x = 0; x < N; x++) {
@@ -331,8 +394,49 @@
             else if (k === SCH) { pr += 3; wr += 3; scN++; }
             else if (k === HOS) { pr += 5; wr += 5; hsN++; }
             else if (k === POL) { pr += 1.5; wr += 1.5; poN++; }
+            else if (k === BUS) { nBus++; pr += 0.3; wr += 0.2; }
+            else if (k === METRO) { nMet++; pr += 0.8; wr += 0.5; }
             else if (k === ROAD) rd++;
             else if (k === AVE) av++;
+            else if (k === BRIDGE) bg++;
+          }
+        }
+
+        /* 河景：水面周围三格，地价加一点 */
+        for (y = 0; y < N; y++) {
+          for (x = 0; x < N; x++) {
+            id = y * N + x;
+            if (!isWet(kind[id])) continue;
+            for (var dyr = -3; dyr <= 3; dyr++) {
+              for (var dxr = -3; dxr <= 3; dxr++) {
+                var ad = Math.abs(dxr) + Math.abs(dyr);
+                if (ad > 3) continue;
+                var nxr = x + dxr, nyr = y + dyr;
+                if (nxr < 0 || nyr < 0 || nxr >= N || nyr >= N) continue;
+                var nr = nyr * N + nxr;
+                var s = 1 - ad / 4.2;
+                if (wtr[nr] < s) wtr[nr] = s;
+              }
+            }
+          }
+        }
+
+        /* 公交 8 格、地铁 16 格的通勤覆盖 */
+        for (y = 0; y < N; y++) {
+          for (x = 0; x < N; x++) {
+            id = y * N + x;
+            k = kind[id];
+            if (!isStop(k)) continue;
+            var rr = k === BUS ? 8 : 16;
+            var arr = k === BUS ? busCov : metCov;
+            for (var dyb = -rr; dyb <= rr; dyb++) {
+              for (var dxb = -rr; dxb <= rr; dxb++) {
+                if (Math.abs(dxb) + Math.abs(dyb) > rr) continue;
+                var nxb = x + dxb, nyb = y + dyb;
+                if (nxb < 0 || nyb < 0 || nxb >= N || nyb >= N) continue;
+                arr[nyb * N + nxb] = 1;
+              }
+            }
           }
         }
 
@@ -378,7 +482,8 @@
         for (id = 0; id < n; id++) {
           var lv = 0.26
             + 0.15 * covP[id] + 0.17 * covS[id] + 0.19 * covH[id] + 0.12 * covO[id]
-            - 0.34 * Math.min(1.2, poll[id]);
+            - 0.34 * Math.min(1.2, poll[id])
+            + 0.08 * wtr[id];
           if (ps < pr) lv -= 0.06;
           if (ws < wr) lv -= 0.05;
           landv[id] = Q.clamp(lv, 0.02, 1);
@@ -404,13 +509,15 @@
               var nx3 = x + dx3, ny3 = y + dy3;
               if (nx3 < 0 || ny3 < 0 || nx3 >= N || ny3 >= N) continue;
               var j2 = ny3 * N + nx3;
-              if (isRoad(kind[j2]) && conn[j2] && rdist[j2] < 9999) {
+              if (isWay(kind[j2]) && conn[j2] && rdist[j2] < 9999) {
                 var d4 = rdist[j2] / 5 + Math.abs(dx3) + Math.abs(dy3);
                 if (d4 < best) best = d4;
               }
             }
           }
-          commute[id] = best > 900 ? 0 : best;   /* 还没岗位时算 0，不惩罚 */
+          /* 有站点的住宅，这段路按车票算，通勤时间打折 */
+          if (best > 900) commute[id] = 0;
+          else commute[id] = best * (metCov[id] ? 0.45 : (busCov[id] ? 0.66 : 1));
           if (commute[id] > 0) { cmSum += commute[id]; cmN++; }
         }
         avgComm = cmN ? cmSum / cmN : 0;
@@ -426,7 +533,8 @@
         dO = p < 600 ? -1 : Q.clamp((p * 0.10 + 6 - jO) / Math.max(12, p * 0.06), -1, 0.8);
 
         income = (p * 1.1 + jobs * 0.7) * (tax === 0 ? 0.8 : (tax === 2 ? 1.3 : 1));
-        expense = rd * 0.7 + av * 1.2 + pw * 34 + wt * 16
+        expense = rd * 0.7 + av * 1.2 + bg * 2.4 + pw * 34 + wt * 16
+          + nBus * 16 + nMet * 55
           + scN * 70 + hsN * 120 + poN * 48 + parkT * 6;
       }
 
@@ -510,7 +618,7 @@
             var nx = x + dx, ny = y + dy;
             if (nx < 0 || ny < 0 || nx >= N || ny >= N) continue;
             var id = ny * N + nx;
-            if (isRoad(kind[id]) && conn[id]) return true;
+            if (isWay(kind[id]) && conn[id]) return true;
           }
         }
         return false;
@@ -534,8 +642,14 @@
 
         if (t.k === BULL) {
           if (kind[id] === EMPTY && !ruin[id]) return;
-          if (money < 15) { noMoney(); return; }
-          money -= 15;
+          if (kind[id] === WATER || kind[id] === HILL) {
+            hint = '河和山不用拆，填不了'; hintT = 2;
+            host.audio.blip(180, 0.08, 'square', 0.03);
+            return;
+          }
+          var dc = kind[id] === BRIDGE ? 40 : 15;
+          if (money < dc) { noMoney(); return; }
+          money -= dc;
           kind[id] = EMPTY; lvl[id] = 0; age[id] = 0; ruin[id] = 0;
           host.audio.blip(160, 0.06, 'square', 0.035);
           after();
@@ -543,18 +657,51 @@
         }
 
         if (isRoad(t.k)) {
-          if (kind[id] === t.k) return;
-          if (money < t.c) { noMoney(); return; }
-          money -= t.c;
-          kind[id] = t.k; lvl[id] = 0; age[id] = 0; ruin[id] = 0;
-          host.audio.blip(360, 0.05, 'square', 0.03);
+          if (kind[id] === t.k || kind[id] === BRIDGE) return;
+          if (kind[id] === HILL) {
+            hint = '山上是岩石，铺不了路'; hintT = 2;
+            host.audio.blip(180, 0.08, 'square', 0.03);
+            return;
+          }
+          var wc = 0;
+          if (kind[id] === WATER) {
+            if (t.k === AVE) {
+              hint = '水面上只能架普通桥，铺不了大道'; hintT = 2;
+              host.audio.blip(180, 0.08, 'square', 0.03);
+              return;
+            }
+            wc = t.c * 3;   /* 架桥按路的价钱三倍算 */
+          } else if (kind[id] !== EMPTY) {
+            return;
+          }
+          var cost = kind[id] === WATER ? t.c * 3 : t.c;
+          if (money < cost) { noMoney(); return; }
+          money -= cost;
+          kind[id] = wc ? BRIDGE : t.k; lvl[id] = 0; age[id] = 0; ruin[id] = 0;
+          host.audio.blip(wc ? 300 : 360, 0.05, 'square', 0.03);
           after();
           return;
         }
 
+        if (kind[id] === WATER) { hint = '水里不能直接建房，先架桥'; hintT = 2; return; }
+        if (kind[id] === HILL) { hint = '山体上不能建'; hintT = 2; return; }
+
+        if (isStop(t.k)) {
+          var hasWay = false, nb;
+          if (tx > 0 && isWay(kind[id - 1])) hasWay = true;
+          if (tx < N - 1 && isWay(kind[id + 1])) hasWay = true;
+          if (ty > 0 && isWay(kind[id - N])) hasWay = true;
+          if (ty < N - 1 && isWay(kind[id + N])) hasWay = true;
+          if (!hasWay) {
+            hint = '站点要贴着路（或桥）建'; hintT = 2;
+            host.audio.blip(180, 0.08, 'square', 0.035);
+            return;
+          }
+        }
+
         var clear = 0;
         if (kind[id] !== EMPTY) {
-          if (isRoad(kind[id])) { hint = '先拆掉这段路'; hintT = 2; return; }
+          if (isWay(kind[id])) { hint = '先拆掉这段路'; hintT = 2; return; }
           return;
         }
         if (ruin[id]) clear = 15;
@@ -708,9 +855,11 @@
         conn.fill(0); poll.fill(0); landv.fill(0); rdist.fill(0);
         money = 25000; month = 0; pop = 0; jobs = 0; hap = 70;
         dead = false; speed = 1; acc = 0; tax = 1;
+        tod = 0.4;
+        genTerrain();
         rot = 0; buildRot(); centerOn(N / 2, N / 2);
         dirty = true; save();
-        hint = '新城开张，先从地图边缘接一条路进来'; hintT = 4;
+        hint = '新城开张：西边有河、东南有山，先架一条桥接进来'; hintT = 4;
         host.audio.blip(480, 0.09, 'triangle', 0.04);
       }
 
@@ -721,6 +870,8 @@
         if (!dead && speed > 0) {
           acc += dt * speed;
           while (acc >= 1.5) { acc -= 1.5; tick(); }
+          /* 昼夜：一天走完约十八秒，暂停时天色也停 */
+          tod = (tod + dt * speed * 0.055) % 1;
         }
 
         var px = host.pointer.x, py = host.pointer.y, down = host.pointer.down;
@@ -750,7 +901,12 @@
             if (k === EMPTY) {
               if (ruin[id]) { mc.fillStyle = '#4a4a4a'; }
               else continue;
-            } else if (isRoad(k)) mc.fillStyle = k === AVE ? '#8c7a3a' : '#5a6472';
+            } else if (k === WATER) mc.fillStyle = '#1d5878';
+            else if (k === HILL) mc.fillStyle = '#4a3f2c';
+            else if (k === BRIDGE) mc.fillStyle = '#9aa6b4';
+            else if (isWay(k)) mc.fillStyle = k === AVE ? '#8c7a3a' : '#5a6472';
+            else if (k === BUS) mc.fillStyle = '#5f9ad4';
+            else if (k === METRO) mc.fillStyle = '#46c2b4';
             else if (k === RES || k === RESH) mc.fillStyle = '#3f9a6a';
             else if (k === COM || k === COMH) mc.fillStyle = '#4f86c6';
             else if (k === IND) mc.fillStyle = '#a58536';
@@ -818,18 +974,49 @@
         c.closePath(); c.fill();
       }
 
-      function drawMap() {
-        var c = vx;
+      /* ---------------- 太阳与阴影 ---------------- */
+      var sunUp = 1, sunDX = 0.4, sunDY = 0.3, shA = 0, night = 0;
+      function sunCalc() {
+        sunUp = Math.sin((tod - 0.25) * 6.2832);
+        var a = tod * 6.2832;
+        var len = 0.86 / Math.max(0.3, sunUp);
+        sunDX = Math.cos(a) * len;
+        sunDY = Math.sin(a) * len * 0.58;
+        shA = Q.clamp(sunUp * 1.1, 0, 0.52);
+        night = Q.clamp(-sunUp * 1.35, 0, 1);
+      }
+
+      /* 一块地的立体高度：地面阴影与楼体层共用同一份，影子才不会比楼短 */
+      function tileH(k, id, x, y) {
+        var hi;
+        if (k === HILL) return 10 + tileHash(x * 11 + 5, y * 13 + 7) * 8;
+        if (k === PWR) return 17;
+        if (k === HOS) return 15;
+        if (k === SCH || k === WAT || k === POL) return 12;
+        if (k === BUS) return 8;
+        if (k === METRO) return 7;
+        if (isZone(k)) {
+          if (lvl[id] === 0) return 0;
+          hi = (k === RESH || k === COMH || k === OFF) ? 1 : 0;
+          return Math.min(hi ? 56 : 34, 6 + lvl[id] * (hi ? 12 : 7.5) +
+            tileHash(x * 3 + 1, y * 5 + 2) * 9);
+        }
+        return 0;
+      }
+
+      /* ---------------- 地表层：地面、河、路、桥下水、投影 ---------------- */
+      function drawGround() {
+        var c = gc;
         c.setTransform(1, 0, 0, 1, 0, 0);
         c.clearRect(0, 0, VW, VH);
         c.fillStyle = '#070d12';
         c.fillRect(0, 0, VW, VH);
-        /* 缓冲只有 VW×VH，逻辑屏幕坐标整体平移进缓冲 */
         c.setTransform(1, 0, 0, 1, -VX, -VY);
         c.save();
         c.beginPath(); c.rect(VX, VY, VW, VH); c.clip();
 
-        var d, rx, ry, r0, r1, id, k, l, cx, cy, hgt, p, x, y, hi, ins2;
+        sunCalc();
+        var d, rx, ry, r0, r1, id, k, x, y, cx, cy;
 
         for (d = 0; d <= 2 * N - 2; d++) {
           r0 = Math.max(0, d - (N - 1)); r1 = Math.min(N - 1, d);
@@ -842,7 +1029,65 @@
             id = idAt[ry * N + rx];
             if (id < 0) continue;
             x = id % N; y = (id / N) | 0;
-            k = kind[id]; l = lvl[id];
+            k = kind[id];
+
+            /* 河：整块铺满水色，相邻水格拼成一整条，不画内圈免得出缝 */
+            if (k === WATER || k === BRIDGE) {
+              c.fillStyle = tileHash(x, y) > 0.5 ? '#16586f' : '#14506a';
+              diamond(c, cx, cy, 0); c.fill();
+              c.fillStyle = 'rgba(150,225,250,.10)';
+              c.beginPath();
+              c.moveTo(cx - hw, cy); c.lineTo(cx, cy - hh); c.lineTo(cx + hw, cy);
+              c.closePath(); c.fill();
+              c.strokeStyle = 'rgba(190,245,255,.32)';
+              c.lineWidth = 1.1;
+              c.beginPath();
+              c.moveTo(cx - 9, cy - 1.5); c.lineTo(cx - 2, cy - 4);
+              c.moveTo(cx + 2, cy + 3.5); c.lineTo(cx + 9, cy + 1);
+              c.stroke();
+              /* 岸线：四个方向上只要有陆地，就画一道沙色边 */
+              c.strokeStyle = 'rgba(196,178,130,.55)';
+              c.lineWidth = 1.6;
+              c.beginPath();
+              if (x > 0 && !isWet(kind[id - 1])) { c.moveTo(cx - hw, cy); c.lineTo(cx, cy - hh); }
+              if (x < N - 1 && !isWet(kind[id + 1])) { c.moveTo(cx + hw, cy); c.lineTo(cx, cy + hh); }
+              if (y > 0 && !isWet(kind[id - N])) { c.moveTo(cx, cy - hh); c.lineTo(cx + hw, cy); }
+              if (y < N - 1 && !isWet(kind[id + N])) { c.moveTo(cx - hw, cy); c.lineTo(cx, cy + hh); }
+              c.stroke();
+              continue;
+            }
+
+            /* 路：菱形 + 朝连通方向的引线 */
+            if (isWay(k)) {
+              var ave = k === AVE;
+              c.fillStyle = ave ? '#4b5568' : '#3c4657';
+              diamond(c, cx, cy, 0); c.fill();
+              c.strokeStyle = 'rgba(255,255,255,.10)';
+              c.lineWidth = 1;
+              diamond(c, cx, cy, 2.6); c.stroke();
+              c.strokeStyle = ave ? 'rgba(255,214,107,.72)' : 'rgba(196,212,230,.4)';
+              c.lineWidth = ave ? 2.2 : 1.3;
+              c.beginPath();
+              if (x > 0 && isWay(kind[id - 1])) { c.moveTo(cx, cy); c.lineTo(cx - hw / 2, cy - hh / 2); }
+              if (x < N - 1 && isWay(kind[id + 1])) { c.moveTo(cx, cy); c.lineTo(cx + hw / 2, cy + hh / 2); }
+              if (y > 0 && isWay(kind[id - N])) { c.moveTo(cx, cy); c.lineTo(cx + hw / 2, cy - hh / 2); }
+              if (y < N - 1 && isWay(kind[id + N])) { c.moveTo(cx, cy); c.lineTo(cx - hw / 2, cy + hh / 2); }
+              c.stroke();
+              if (ave) {
+                c.fillStyle = 'rgba(255,214,107,.85)';
+                c.beginPath(); c.arc(cx, cy, 2, 0, 6.2832); c.fill();
+              }
+              continue;
+            }
+
+            /* 公园草坪（树在楼体层） */
+            if (k === PARK) {
+              c.fillStyle = '#13291d'; diamond(c, cx, cy, 0); c.fill();
+              c.fillStyle = '#204f36'; diamond(c, cx, cy, 2.5); c.fill();
+              c.fillStyle = 'rgba(79,191,125,.10)';
+              diamond(c, cx, cy, 6); c.fill();
+              continue;
+            }
 
             if (k === EMPTY) {
               c.fillStyle = tileHash(x, y) > 0.5 ? '#121e26' : '#101b22';
@@ -853,134 +1098,37 @@
               continue;
             }
 
-            /* 路：菱形 + 朝连通方向的引线 */
-            if (isRoad(k)) {
-              var ave = k === AVE;
-              c.fillStyle = ave ? '#4b5568' : '#3c4657';
-              diamond(c, cx, cy, 0); c.fill();
-              c.strokeStyle = 'rgba(255,255,255,.10)';
-              c.lineWidth = 1;
-              diamond(c, cx, cy, 2.6); c.stroke();
-              c.strokeStyle = ave ? 'rgba(255,214,107,.72)' : 'rgba(196,212,230,.4)';
-              c.lineWidth = ave ? 2.2 : 1.3;
-              c.beginPath();
-              if (x > 0 && isRoad(kind[id - 1])) { c.moveTo(cx, cy); c.lineTo(cx - hw / 2, cy - hh / 2); }
-              if (x < N - 1 && isRoad(kind[id + 1])) { c.moveTo(cx, cy); c.lineTo(cx + hw / 2, cy + hh / 2); }
-              if (y > 0 && isRoad(kind[id - N])) { c.moveTo(cx, cy); c.lineTo(cx + hw / 2, cy - hh / 2); }
-              if (y < N - 1 && isRoad(kind[id + N])) { c.moveTo(cx, cy); c.lineTo(cx - hw / 2, cy + hh / 2); }
-              c.stroke();
-              if (ave) {
-                c.fillStyle = 'rgba(255,214,107,.85)';
-                c.beginPath(); c.arc(cx, cy, 2, 0, 6.2832); c.fill();
-              }
-              continue;
-            }
+            /* 其余（楼、站、山）脚下都压一块地皮 */
+            c.fillStyle = '#0f1a21';
+            diamond(c, cx, cy, 0); c.fill();
+          }
+        }
 
-            /* 公园：草地 + 树 */
-            if (k === PARK) {
-              c.fillStyle = '#13291d'; diamond(c, cx, cy, 0); c.fill();
-              c.fillStyle = '#245f3e'; diamond(c, cx, cy, 2); c.fill();
-              var tg = tileHash(x + 5, y + 9), ti, ox, oy;
-              for (ti = 0; ti < 3; ti++) {
-                ox = (ti - 1) * 6.5 + (tg - 0.5) * 4;
-                oy = (ti % 2 ? 3 : -2.5) + (tg - 0.5) * 3;
-                c.fillStyle = 'rgba(0,0,0,.3)';
-                oval(c, cx + ox + 1.5, cy + oy + 3.5, 4, 2); c.fill();
-                c.fillStyle = ti === 1 ? '#48ad6e' : '#3c9560';
-                c.beginPath(); c.arc(cx + ox, cy + oy, 4, 0, 6.2832); c.fill();
-                c.fillStyle = 'rgba(255,255,255,.15)';
-                c.beginPath(); c.arc(cx + ox - 1.3, cy + oy - 1.5, 1.5, 0, 6.2832); c.fill();
-              }
-              continue;
-            }
-
-            /* 电站、水塔、学校、医院、警局：矮块 + 屋顶标记 */
-            if (k === PWR || k === WAT || k === SCH || k === HOS || k === POL) {
-              c.fillStyle = '#0f1a21'; diamond(c, cx, cy, 0); c.fill();
-              c.fillStyle = 'rgba(0,0,0,.35)';
-              diamond(c, cx, cy + 2, 3); c.fill();
-              hgt = k === PWR ? 17 : (k === HOS ? 15 : 12);
-              box3(c, cx, cy, hgt, PAINT3[k], 4);
-              var ry2 = cy - hgt;
-              if (k === PWR) {
-                c.fillStyle = '#ffe08a';
-                c.beginPath();
-                c.moveTo(cx - 1, ry2 - 5.5); c.lineTo(cx - 4, ry2 + 0.5);
-                c.lineTo(cx - 0.5, ry2 + 0.5); c.lineTo(cx - 2, ry2 + 5.5);
-                c.lineTo(cx + 4, ry2 - 1); c.lineTo(cx + 0.5, ry2 - 1);
-                c.closePath(); c.fill();
-              } else if (k === WAT) {
-                c.strokeStyle = '#9fe6f4'; c.lineWidth = 1.6;
-                c.beginPath(); c.arc(cx, ry2, 4, 0, 6.2832); c.stroke();
-                c.beginPath(); c.arc(cx, ry2, 1.6, 0, 6.2832); c.stroke();
-              } else if (k === HOS) {
-                c.fillStyle = '#ffd9e2';
-                c.fillRect(cx - 1, ry2 - 4, 2, 8);
-                c.fillRect(cx - 4, ry2 - 1, 8, 2);
-              } else if (k === SCH) {
-                c.fillStyle = 'rgba(220,255,250,.8)';
-                c.fillRect(cx - 4, ry2 - 2.5, 8, 5);
-                c.fillStyle = 'rgba(30,70,70,.6)';
-                c.fillRect(cx - 0.6, ry2 - 2.5, 1.2, 5);
-              } else {
-                c.strokeStyle = 'rgba(200,222,255,.85)'; c.lineWidth = 1.4;
-                c.beginPath(); c.arc(cx, ry2, 3.4, 0, 6.2832); c.stroke();
-                c.fillStyle = 'rgba(200,222,255,.85)';
-                c.beginPath(); c.arc(cx, ry2, 1.2, 0, 6.2832); c.fill();
-              }
-              continue;
-            }
-
-            /* 住宅 / 商业 / 工业 / 办公 */
-            c.fillStyle = '#0f1a21'; diamond(c, cx, cy, 0); c.fill();
-
-            p = PAINT3[k] || ['#2a2a2a', '#393939', '#666666'];
-            hi = (k === RESH || k === COMH || k === OFF);
-            ins2 = l === 0 ? 5 : 3;
-
-            if (l === 0) {
-              c.fillStyle = 'rgba(0,0,0,.35)';
-              diamond(c, cx, cy + 1, ins2); c.fill();
-              c.strokeStyle = p[2]; c.globalAlpha = 0.5; c.lineWidth = 1;
-              c.setLineDash([4, 4]);
-              diamond(c, cx, cy, ins2); c.stroke();
-              c.setLineDash([]); c.globalAlpha = 1;
-              continue;
-            }
-
-            hgt = Math.min(hi ? 56 : 34,
-              6 + l * (hi ? 12 : 7.5) + tileHash(x * 3 + 1, y * 5 + 2) * 9);
-
-            c.fillStyle = 'rgba(0,0,0,.34)';
-            diamond(c, cx, cy + 2.2, 2.5); c.fill();
-
-            var th = tileHash(x * 5 + 3, y * 7 + 1);
-            ins2 = hi ? (3 + (th > 0.62 ? 1 : 0)) : (3.6 + th * 1.8);
-            box3(c, cx, cy, hgt, p, ins2);
-
-            /* 高楼再叠一层退台，天际线不至于全是方板 */
-            if (l >= 3 && hgt > 24) {
-              box3(c, cx, cy, hgt * 0.3, p, ins2 + 5.5, hgt);
-            }
-
-            /* 右立面开窗 */
-            if (hgt > 13) {
-              c.fillStyle = 'rgba(255,242,208,.40)';
-              var wy2 = cy + hh - 8;
-              var stop = cy - hgt + 6;
-              while (wy2 > stop) {
-                c.fillRect(cx + 3, wy2, 3, 2);
-                c.fillRect(cx + 9, wy2, 3, 2);
-                wy2 -= 7;
-              }
-            }
-
-            /* 楼越老越暗 */
-            if (age[id] > 90) {
-              c.globalAlpha = Math.min(0.38, (age[id] - 90) / 200);
-              c.fillStyle = '#0a0f13';
-              diamond(c, cx, cy, 3); c.fill();
-              c.globalAlpha = 1;
+        /* 投影：按太阳方向把楼的影子拉在地面上 */
+        if (shA > 0.02) {
+          for (d = 0; d <= 2 * N - 2; d++) {
+            r0 = Math.max(0, d - (N - 1)); r1 = Math.min(N - 1, d);
+            for (rx = r0; rx <= r1; rx++) {
+              ry = d - rx;
+              cx = VX + (rx - ry) * hw + CXW - camX;
+              cy = VY + (rx + ry) * hh + hh - camY;
+              if (cx < VX - TW || cx > VX + VW + TW) continue;
+              if (cy < VY - HMAX - 20 || cy > VY + VH + TW) continue;
+              id = idAt[ry * N + rx];
+              if (id < 0) continue;
+              x = id % N; y = (id / N) | 0;
+              k = kind[id];
+              var hh2 = tileH(k, id, x, y);
+              if (hh2 <= 0) continue;
+              var ox = sunDX * hh2, oy = sunDY * hh2;
+              c.fillStyle = 'rgba(0,0,0,' + (shA * 0.34) + ')';
+              diamond(c, cx + ox * 0.3, cy + oy * 0.3, 2); c.fill();
+              c.fillStyle = 'rgba(0,0,0,' + (shA * 0.46) + ')';
+              diamond(c, cx + ox * 0.62, cy + oy * 0.62, 3); c.fill();
+              c.fillStyle = 'rgba(0,0,0,' + (shA * 0.40) + ')';
+              diamond(c, cx + ox * 0.88, cy + oy * 0.88, 4); c.fill();
+              c.fillStyle = 'rgba(0,0,0,' + (shA * 0.22) + ')';
+              diamond(c, cx + ox * 1.12, cy + oy * 1.12, 5); c.fill();
             }
           }
         }
@@ -1016,7 +1164,197 @@
           c.closePath(); c.fill();
         }
 
-        /* 图层覆盖 */
+        c.restore();
+        gDirty = false;
+      }
+
+      /* ---------------- 楼体层：方块、树、山、桥面、站点、图层 ---------------- */
+      function drawTowers() {
+        var c = fc;
+        c.setTransform(1, 0, 0, 1, 0, 0);
+        c.clearRect(0, 0, VW, VH);
+        c.setTransform(1, 0, 0, 1, -VX, -VY);
+        c.save();
+        c.beginPath(); c.rect(VX, VY, VW, VH); c.clip();
+
+        lit.length = 0; lamps.length = 0;
+        var d, rx, ry, r0, r1, id, k, l, x, y, cx, cy, p, hgt, ins2, hi;
+
+        for (d = 0; d <= 2 * N - 2; d++) {
+          r0 = Math.max(0, d - (N - 1)); r1 = Math.min(N - 1, d);
+          for (rx = r0; rx <= r1; rx++) {
+            ry = d - rx;
+            cx = VX + (rx - ry) * hw + CXW - camX;
+            cy = VY + (rx + ry) * hh + hh - camY;
+            if (cx < VX - TW || cx > VX + VW + TW) continue;
+            if (cy < VY - HMAX - 20 || cy > VY + VH + TW) continue;
+            id = idAt[ry * N + rx];
+            if (id < 0) continue;
+            x = id % N; y = (id / N) | 0;
+            k = kind[id]; l = lvl[id];
+
+            /* 桥面：架在水上的一条窄板，两侧有栏杆 */
+            if (k === BRIDGE) {
+              box3(c, cx, cy, 5, PAINT3[BRIDGE], 4.5);
+              c.fillStyle = 'rgba(210,226,240,.5)';
+              c.beginPath();
+              c.moveTo(cx - hw + 4, cy - 5); c.lineTo(cx, cy + hh - 2.5 - 5);
+              c.moveTo(cx + hw - 4, cy - 5); c.lineTo(cx, cy + hh - 2.5 - 5);
+              c.strokeStyle = 'rgba(210,226,240,.45)'; c.lineWidth = 1; c.stroke();
+              continue;
+            }
+
+            if (k === EMPTY || k === WATER) continue;
+            if (isWay(k)) {
+              if (k === AVE) lamps.push({ x: cx, y: cy - 1 });
+              continue;
+            }
+
+            /* 公园：三棵带影的树 */
+            if (k === PARK) {
+              var tg = tileHash(x + 5, y + 9), ti, ox, oy;
+              for (ti = 0; ti < 3; ti++) {
+                ox = (ti - 1) * 6.5 + (tg - 0.5) * 4;
+                oy = (ti % 2 ? 3 : -2.5) + (tg - 0.5) * 3;
+                c.fillStyle = 'rgba(0,0,0,.3)';
+                oval(c, cx + ox + 1.5, cy + oy + 3.5, 4, 2); c.fill();
+                c.fillStyle = ti === 1 ? '#48ad6e' : '#3c9560';
+                c.beginPath(); c.arc(cx + ox, cy + oy, 4, 0, 6.2832); c.fill();
+                c.fillStyle = 'rgba(255,255,255,.15)';
+                c.beginPath(); c.arc(cx + ox - 1.3, cy + oy - 1.5, 1.5, 0, 6.2832); c.fill();
+              }
+              continue;
+            }
+
+            /* 山：一整块岩体，顶上几道折面 */
+            if (k === HILL) {
+              hgt = tileH(k, id, x, y);
+              c.fillStyle = 'rgba(0,0,0,.34)';
+              diamond(c, cx, cy + 1.5, 2.5); c.fill();
+              box3(c, cx, cy, hgt, ['#4a4232', '#6a5c44', '#8b7a5c'], 2.5);
+              c.fillStyle = 'rgba(255,240,210,.10)';
+              c.beginPath();
+              c.moveTo(cx - 8, cy - hgt + 1); c.lineTo(cx - 2, cy - hgt - 3.5);
+              c.lineTo(cx + 5, cy - hgt + 0.5); c.closePath(); c.fill();
+              c.strokeStyle = 'rgba(20,16,10,.45)'; c.lineWidth = 1;
+              c.beginPath();
+              c.moveTo(cx - 11, cy - hgt * 0.4); c.lineTo(cx - 4, cy - hgt * 0.55);
+              c.moveTo(cx + 2, cy - 1); c.lineTo(cx + 10, cy - hgt * 0.32);
+              c.stroke();
+              continue;
+            }
+
+            /* 电站、水塔、学校、医院、警局：矮块 + 屋顶标记 */
+            if (k === PWR || k === WAT || k === SCH || k === HOS || k === POL) {
+              hgt = k === PWR ? 17 : (k === HOS ? 15 : 12);
+              c.fillStyle = 'rgba(0,0,0,.35)';
+              diamond(c, cx, cy + 1.5, 2.5); c.fill();
+              box3(c, cx, cy, hgt, PAINT3[k], 4);
+              var ry2 = cy - hgt;
+              if (k === PWR) {
+                c.fillStyle = '#ffe08a';
+                c.beginPath();
+                c.moveTo(cx - 1, ry2 - 5.5); c.lineTo(cx - 4, ry2 + 0.5);
+                c.lineTo(cx - 0.5, ry2 + 0.5); c.lineTo(cx - 2, ry2 + 5.5);
+                c.lineTo(cx + 4, ry2 - 1); c.lineTo(cx + 0.5, ry2 - 1);
+                c.closePath(); c.fill();
+              } else if (k === WAT) {
+                c.strokeStyle = '#9fe6f4'; c.lineWidth = 1.6;
+                c.beginPath(); c.arc(cx, ry2, 4, 0, 6.2832); c.stroke();
+                c.beginPath(); c.arc(cx, ry2, 1.6, 0, 6.2832); c.stroke();
+              } else if (k === HOS) {
+                c.fillStyle = '#ffd9e2';
+                c.fillRect(cx - 1, ry2 - 4, 2, 8);
+                c.fillRect(cx - 4, ry2 - 1, 8, 2);
+              } else if (k === SCH) {
+                c.fillStyle = 'rgba(220,255,250,.8)';
+                c.fillRect(cx - 4, ry2 - 2.5, 8, 5);
+                c.fillStyle = 'rgba(30,70,70,.6)';
+                c.fillRect(cx - 0.6, ry2 - 2.5, 1.2, 5);
+              } else {
+                c.strokeStyle = 'rgba(200,222,255,.85)'; c.lineWidth = 1.4;
+                c.beginPath(); c.arc(cx, ry2, 3.4, 0, 6.2832); c.stroke();
+                c.fillStyle = 'rgba(200,222,255,.85)';
+                c.beginPath(); c.arc(cx, ry2, 1.2, 0, 6.2832); c.fill();
+              }
+              continue;
+            }
+
+            /* 公交站：小亭子加一块蓝牌；地铁站：矮块加一个 M 牌 */
+            if (isStop(k)) {
+              var sh = k === BUS ? 8 : 7;
+              box3(c, cx, cy, sh, PAINT3[k], 5);
+              var sy2 = cy - sh;
+              if (k === BUS) {
+                c.strokeStyle = 'rgba(180,214,246,.9)'; c.lineWidth = 1.2;
+                c.beginPath(); c.moveTo(cx + 1, sy2); c.lineTo(cx + 1, sy2 - 9); c.stroke();
+                c.fillStyle = 'rgba(95,154,212,.95)';
+                Q.rr(c, cx + 1, sy2 - 15, 9, 7, 1.5); c.fill();
+                c.fillStyle = 'rgba(230,244,255,.9)';
+                c.fillRect(cx + 4.5, sy2 - 12.5, 1, 3.5);
+              } else {
+                c.fillStyle = 'rgba(70,194,180,.95)';
+                Q.rr(c, cx - 4.5, sy2 - 10, 9, 7, 1.5); c.fill();
+                c.fillStyle = 'rgba(10,40,38,.9)';
+                c.fillRect(cx - 2.6, sy2 - 9, 5.2, 1.4);
+                c.fillRect(cx - 1, sy2 - 7.2, 2, 1.6);
+              }
+              continue;
+            }
+
+            if (!isZone(k)) continue;
+
+            p = PAINT3[k] || ['#2a2a2a', '#393939', '#666666'];
+            hi = (k === RESH || k === COMH || k === OFF);
+            ins2 = l === 0 ? 5 : 3;
+
+            if (l === 0) {
+              c.fillStyle = 'rgba(0,0,0,.35)';
+              diamond(c, cx, cy + 1, ins2); c.fill();
+              c.strokeStyle = p[2]; c.globalAlpha = 0.5; c.lineWidth = 1;
+              c.setLineDash([4, 4]);
+              diamond(c, cx, cy, ins2); c.stroke();
+              c.setLineDash([]); c.globalAlpha = 1;
+              continue;
+            }
+
+            hgt = tileH(k, id, x, y);
+
+            var th = tileHash(x * 5 + 3, y * 7 + 1);
+            ins2 = hi ? (3 + (th > 0.62 ? 1 : 0)) : (3.6 + th * 1.8);
+            box3(c, cx, cy, hgt, p, ins2);
+
+            /* 高楼再叠一层退台，天际线不至于全是方板 */
+            if (l >= 3 && hgt > 24) {
+              box3(c, cx, cy, hgt * 0.3, p, ins2 + 5.5, hgt);
+            }
+
+            /* 右立面开窗（白天的窗偏冷白） */
+            if (hgt > 13) {
+              c.fillStyle = 'rgba(255,242,208,.40)';
+              var wy2 = cy + hh - 8;
+              var stop = cy - hgt + 6;
+              while (wy2 > stop) {
+                c.fillRect(cx + 3, wy2, 3, 2);
+                c.fillRect(cx + 9, wy2, 3, 2);
+                wy2 -= 7;
+              }
+            }
+
+            /* 记下这栋楼夜里亮窗的位置 */
+            if (hgt > 10) lit.push({ x: cx + 4.5, y: cy - hgt * 0.62 });
+
+            /* 楼越老越暗 */
+            if (age[id] > 90) {
+              c.globalAlpha = Math.min(0.38, (age[id] - 90) / 200);
+              c.fillStyle = '#0a0f13';
+              diamond(c, cx, cy, 3); c.fill();
+              c.globalAlpha = 1;
+            }
+          }
+        }
+
+        /* 图层覆盖（画在楼体层最上面，跟着楼一起缓存） */
         if (layer) {
           for (d = 0; d <= 2 * N - 2; d++) {
             r0 = Math.max(0, d - (N - 1)); r1 = Math.min(N - 1, d);
@@ -1029,9 +1367,9 @@
               id = idAt[ry * N + rx];
               if (id < 0) continue;
               k = kind[id];
-              if (layer !== 3 && (k === EMPTY || isRoad(k))) continue;
+              if (layer !== 3 && (k === EMPTY || isWay(k) || k === WATER)) continue;
               if (layer === 1) {
-                if (k === EMPTY || isRoad(k) || k === PWR) continue;
+                if (k === EMPTY || isWay(k) || k === PWR || k === WATER || k === HILL) continue;
                 c.fillStyle = (pwrSup < pwrNeed) ? 'rgba(255,92,138,.15)' : 'rgba(255,214,107,.09)';
               } else if (layer === 2) {
                 var pv = poll[id];
@@ -1049,7 +1387,14 @@
         }
 
         c.restore();
-        vDirty = false;
+        dirty = false;
+      }
+
+      function fmtK(v) {
+        v = Math.round(v);
+        if (v >= 10000) return Math.round(v / 1000) + 'k';
+        if (v >= 1000) return (v / 1000).toFixed(1) + 'k';
+        return String(v);
       }
 
       function bar(x, y, w, h, v, col) {
@@ -1077,25 +1422,34 @@
         c.strokeRect(VX - .5, VY - .5, VW + 1, VH + 1);
 
         /* 电 / 水 */
-        Q.text(c, '电', 6, 622, 10, '#8b9bb0', 'left', 600);
-        bar(20, 614, 96, 12, pwrSup ? pwrNeed / pwrSup : (pwrNeed ? 2 : 0),
+        Q.text(c, '电', 6, 646, 10, '#8b9bb0', 'left', 600);
+        bar(18, 638, 70, 12, pwrSup ? pwrNeed / pwrSup : (pwrNeed ? 2 : 0),
           pwrSup >= pwrNeed ? '#ffd66b' : '#ff5c8a');
-        Q.text(c, pr2 + '/' + ps2, 68, 620, 8.5, ps2 > 0 ? '#10161d' : '#8b9bb0', 'center', 700);
-        Q.text(c, '水', 126, 622, 10, '#8b9bb0', 'left', 600);
-        bar(140, 614, 96, 12, watSup ? watNeed / watSup : (watNeed ? 2 : 0),
+        Q.text(c, fmtK(pr2) + '/' + fmtK(ps2), 92, 646, 8.5,
+          ps2 >= pr2 ? '#8b9bb0' : '#ff8fa8', 'left', 500);
+        Q.text(c, '水', 152, 646, 10, '#8b9bb0', 'left', 600);
+        bar(164, 638, 70, 12, watSup ? watNeed / watSup : (watNeed ? 2 : 0),
           watSup >= watNeed ? '#58c8e0' : '#ff5c8a');
-        Q.text(c, wr2 + '/' + ws2, 188, 620, 8.5, ws2 > 0 ? '#10161d' : '#8b9bb0', 'center', 700);
-        Q.text(c, '通勤 ' + Math.round(avgComm) + ' 格', 250, 622, 9.5, '#7f8ea3', 'left', 500);
+        Q.text(c, fmtK(wr2) + '/' + fmtK(ws2), 238, 646, 8.5,
+          ws2 >= wr2 ? '#8b9bb0' : '#ff8fa8', 'left', 500);
+        Q.text(c, '通勤 ' + Math.round(avgComm) + ' 格', 300, 646, 9.5, '#7f8ea3', 'left', 500);
+
+        /* 天色 */
+        var hh3 = Math.floor(tod * 24), mm3 = Math.floor((tod * 24 - hh3) * 60);
+        var clock = (hh3 < 10 ? '0' : '') + hh3 + ':' + (mm3 < 10 ? '0' : '') + mm3;
+        Q.text(c, (night > 0.35 ? '夜 ' : '昼 ') + clock, 518, 646, 9.5,
+          night > 0.35 ? '#9fb6ff' : '#ffd6a0', 'right', 500);
 
         /* RCI */
         var bars = [['住', dR, '#4fbf7d'], ['商', dC, '#5a90cf'], ['工', dI, '#b08b3a']];
         for (i = 0; i < 3; i++) {
-          Q.text(c, bars[i][0], 6 + i * 32, 656, 10, '#7f8ea3', 'left', 500);
-          bar(22 + i * 32, 650, 12, 12, (bars[i][1] + 1) / 2, bars[i][2]);
+          Q.text(c, bars[i][0], 6 + i * 32, 680, 10, '#7f8ea3', 'left', 500);
+          bar(22 + i * 32, 674, 12, 12, (bars[i][1] + 1) / 2, bars[i][2]);
         }
-        Q.text(c, '满意 ' + Math.round(hap), 108, 656, 10.5,
+        Q.text(c, '满意 ' + Math.round(hap), 108, 680, 10.5,
           hap > 60 ? '#8b9bb0' : '#ff8fa8', 'left', 500);
-        Q.text(c, '地价 ' + Math.round(avgLV * 100), 176, 656, 10.5, '#8b9bb0', 'left', 500);
+        Q.text(c, '地价 ' + Math.round(avgLV * 100), 176, 680, 10.5, '#8b9bb0', 'left', 500);
+        Q.text(c, '公交 ' + nBus + ' · 地铁 ' + nMet, 250, 680, 9.5, '#7f8ea3', 'left', 500);
 
         /* 速度 */
         var sp = [[SB.pause, 'Ⅱ', speed === 0], [SB.x1, '1×', speed === 1], [SB.x2, '2×', speed === 2]];
@@ -1127,7 +1481,7 @@
         /* 提示 */
         if (hintT > 0) {
           c.globalAlpha = Math.min(1, hintT * 1.6);
-          Q.text(c, hint, 22, 678, 10, '#9fb0c6', 'left', 400);
+          Q.text(c, hint, 22, 704, 10, '#9fb0c6', 'left', 400);
           c.globalAlpha = 1;
         }
 
@@ -1139,11 +1493,11 @@
           Q.panel(c, bt.x, bt.y, bt.w, bt.h, 9,
             on ? 'rgba(79,191,125,.16)' : 'rgba(255,255,255,.035)',
             on ? 'rgba(79,191,125,.55)' : 'rgba(255,255,255,.07)');
-          drawToolIcon(c, tl.k, bt.x + 22, bt.y + 30, on ? 1 : 0.72);
-          Q.text(c, tl.n, bt.x + 40, bt.y + 24, 12,
+          drawToolIcon(c, tl.k, bt.x + 16, bt.y + 25, on ? 1 : 0.72);
+          Q.text(c, tl.n, bt.x + 30, bt.y + 20, 10.5,
             locked ? '#4d5a70' : (on ? '#eaf6ff' : '#b9c7d8'), 'left', 600);
-          Q.text(c, locked ? ('人口 ' + tl.need) : (tl.c ? (tl.c + ' 元') : '拖动'),
-            bt.x + 40, bt.y + 42, 9.5, locked ? '#7a5cff' : '#5d6c82', 'left', 400);
+          Q.text(c, locked ? ('需 ' + tl.need) : (tl.c ? (tl.c + ' 元') : '拖动'),
+            bt.x + 30, bt.y + 36, 8.5, locked ? '#7a5cff' : '#5d6c82', 'left', 400);
         }
 
         /* 小地图 */
@@ -1154,7 +1508,8 @@
         c.strokeRect(MM.x - .5, MM.y - .5, MM.s + 1, MM.s + 1);
 
         /* 底部 */
-        Q.text(c, '拖动连片划地 · 绿=低密 亮绿=高层 · 点小地图跳位置', 22, 946, 9.5, '#3f4b5f', 'left', 400);
+        Q.text(c, '拖动连片划地 · 湖蓝=河 灰=桥 · 公交站 8 格、地铁站 16 格内通勤打折',
+          22, 884, 9.5, '#3f4b5f', 'left', 400);
         Q.panel(c, SB.fresh.x, SB.fresh.y, SB.fresh.w, SB.fresh.h, 6,
           'rgba(255,92,138,.1)', 'rgba(255,92,138,.25)');
         Q.text(c, '重开新城', SB.fresh.x + SB.fresh.w / 2, SB.fresh.y + SB.fresh.h / 2,
@@ -1199,6 +1554,25 @@
           c.lineWidth = 1.6;
           c.beginPath(); c.arc(cx, cy, 7, 0, 6.2832); c.stroke();
           c.beginPath(); c.arc(cx, cy, 3, 0, 6.2832); c.stroke();
+        } else if (k === BUS) {
+          c.fillStyle = '#5f9ad4';
+          Q.rr(c, cx - 8, cy - 4, 16, 9, 2); c.fill();
+          c.fillStyle = 'rgba(16,30,48,.7)';
+          c.fillRect(cx - 5.5, cy - 2, 4.5, 3.6);
+          c.fillRect(cx + 1, cy - 2, 4.5, 3.6);
+          c.fillStyle = '#20364f';
+          c.beginPath(); c.arc(cx - 5, cy + 6, 2, 0, 6.2832); c.fill();
+          c.beginPath(); c.arc(cx + 5, cy + 6, 2, 0, 6.2832); c.fill();
+        } else if (k === METRO) {
+          c.strokeStyle = '#46c2b4';
+          c.lineWidth = 1.6;
+          c.beginPath(); c.arc(cx, cy, 8, 0, 6.2832); c.stroke();
+          c.fillStyle = '#46c2b4';
+          c.fillRect(cx - 3.5, cy - 4.5, 1.8, 9);
+          c.fillRect(cx + 1.7, cy - 4.5, 1.8, 9);
+          c.beginPath();
+          c.moveTo(cx - 3.5, cy - 4.5); c.lineTo(cx, cy + 0.6); c.lineTo(cx + 3.5, cy - 4.5);
+          c.stroke();
         } else {
           var p = PAINT[k] || ['#333', '#888'];
           var hh = (k === RESH || k === COMH) ? 16 : 11;
@@ -1213,8 +1587,44 @@
 
       function render(c) {
         if (mmDirty) drawMinimap();
-        if (dirty || vDirty) drawMap();
-        c.drawImage(vc, VX, VY);
+
+        /* 天色一变（约每小时的 1/18），地表层重算影子方向 */
+        var tb = Math.floor(tod * 18);
+        if (tb !== lastTB) { lastTB = tb; gDirty = true; }
+
+        if (dirty || vDirty || gDirty) {
+          if (dirty || vDirty) drawTowers();
+          drawGround();
+          vDirty = false;
+        }
+
+        c.drawImage(gcv, VX, VY);
+        c.drawImage(fcv, VX, VY);
+
+        /* 夜：压一层冷蓝，再把楼窗和大道的灯点亮 */
+        sunCalc();
+        if (night > 0.02) {
+          c.fillStyle = 'rgba(10,18,46,' + (night * 0.55) + ')';
+          c.fillRect(VX, VY, VW, VH);
+        }
+        if (night > 0.18) {
+          var la = Math.min(1, (night - 0.18) / 0.45), li;
+          c.save();
+          c.beginPath(); c.rect(VX, VY, VW, VH); c.clip();
+          c.fillStyle = 'rgba(255,226,150,' + (0.9 * la) + ')';
+          for (li = 0; li < lit.length; li++) c.fillRect(lit[li].x, lit[li].y, 2.2, 2.2);
+          c.fillStyle = 'rgba(255,196,110,' + (0.8 * la) + ')';
+          for (li = 0; li < lamps.length; li++) {
+            c.beginPath(); c.arc(lamps[li].x, lamps[li].y, 2.2, 0, 6.2832); c.fill();
+          }
+          /* 灯下面一小圈光晕 */
+          c.fillStyle = 'rgba(255,206,120,' + (0.16 * la) + ')';
+          for (li = 0; li < lamps.length; li++) {
+            c.beginPath(); c.arc(lamps[li].x, lamps[li].y, 6, 0, 6.2832); c.fill();
+          }
+          c.restore();
+        }
+
         drawUI();
 
         if (host.pointer.down) {
@@ -1231,13 +1641,20 @@
 
       /* ---------------- 启动 ---------------- */
       var loaded = load();
+      if (loaded && !hasTerrain()) {
+        var built0 = 0;
+        for (var u0 = 0; u0 < n; u0++) if (kind[u0] !== EMPTY) built0++;
+        if (built0 === 0) genTerrain();   /* 老的空城也补上河和山 */
+      } else if (!loaded) {
+        genTerrain();                     /* 第一座城也照旧有河有山 */
+      }
       buildRot();
       if (!loaded) centerOn(N / 2, 13);
       clampCam();
       route();
       recount();
       if (!loaded) {
-        hint = '等距大城，四边有入口；按住地图拖，右上小地图跳，左上“转向”换视角';
+        hint = '等距大城，河可以架桥；按住地图拖，右上小地图跳，左上“转向”换视角';
         hintT = 10;
       } else {
         hint = '接着上次的城，第 ' + month + ' 月';
