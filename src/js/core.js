@@ -206,6 +206,12 @@
       window.addEventListener('orientationchange', function () {
         setTimeout(function () { self.fit(); }, 150);
       });
+      /* 壳子尺寸一变就重新缩放：手机上 play 面板从隐藏变可见、软键盘收起、横竖屏切换都靠它 */
+      if (window.ResizeObserver) {
+        var ro = new ResizeObserver(function () { self.fit(); });
+        var wrap0 = document.getElementById('stage-wrap');
+        if (wrap0) ro.observe(wrap0);
+      }
       this.fit();
     },
     fit: function () {
