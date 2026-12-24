@@ -228,6 +228,10 @@
       var fcv = document.createElement('canvas');
       fcv.width = VW; fcv.height = VH;
       var fc = fcv.getContext('2d');
+      /* 影子先在它自己的遮罩层上画成实心轮廓，最后一次性压到地表，重叠处不会越叠越黑 */
+      var scv = document.createElement('canvas');
+      scv.width = VW; scv.height = VH;
+      var sctx = scv.getContext('2d');
       var vDirty = true, gDirty = true, lastTB = -1;
       var lit = [], lamps = [];   /* 夜景：楼窗与大道灯，随楼体层一起重建 */
 
@@ -948,6 +952,34 @@
         c.closePath();
       }
 
+      /* 一块地皮的影子：脚下那块菱形沿太阳方向扫过去形成的轮廓（凸包，六到八个点），
+         一笔填实，所以不会有拼接缝，也不会在两层之间透光 */
+      function shadowPoly(c, x0, y0, ox, oy) {
+        var pts = [
+          [x0 - hw, y0], [x0, y0 - hh], [x0 + hw, y0], [x0, y0 + hh],
+          [x0 - hw + ox, y0 + oy], [x0 + ox, y0 - hh + oy],
+          [x0 + hw + ox, y0 + oy], [x0 + ox, y0 + hh + oy]
+        ];
+        pts.sort(function (a, b) { return a[0] === b[0] ? a[1] - b[1] : a[0] - b[0]; });
+        function cr(o, a, b) { return (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0]); }
+        var lo = [], up = [], i;
+        for (i = 0; i < 8; i++) {
+          while (lo.length >= 2 && cr(lo[lo.length - 2], lo[lo.length - 1], pts[i]) <= 0) lo.pop();
+          lo.push(pts[i]);
+        }
+        for (i = 7; i >= 0; i--) {
+          while (up.length >= 2 && cr(up[up.length - 2], up[up.length - 1], pts[i]) <= 0) up.pop();
+          up.push(pts[i]);
+        }
+        lo.pop(); up.pop();
+        var h2 = lo.concat(up);
+        c.beginPath();
+        c.moveTo(h2[0][0], h2[0][1]);
+        for (i = 1; i < h2.length; i++) c.lineTo(h2[i][0], h2[i][1]);
+        c.closePath();
+        c.fill();
+      }
+
       function oval(c, x, y, rx, ry) {
         c.save(); c.translate(x, y); c.scale(1, ry / rx);
         c.beginPath(); c.arc(0, 0, rx, 0, 6.2832); c.restore();
@@ -1104,33 +1136,35 @@
           }
         }
 
-        /* 投影：按太阳方向把楼的影子拉在地面上 */
+        /* 投影：把楼的影子顺着太阳方向整块拉在地面上 */
         if (shA > 0.02) {
+          sctx.setTransform(1, 0, 0, 1, 0, 0);
+          sctx.clearRect(0, 0, VW, VH);
+          sctx.setTransform(1, 0, 0, 1, -VX, -VY);
+          sctx.fillStyle = '#04070b';
           for (d = 0; d <= 2 * N - 2; d++) {
             r0 = Math.max(0, d - (N - 1)); r1 = Math.min(N - 1, d);
             for (rx = r0; rx <= r1; rx++) {
               ry = d - rx;
               cx = VX + (rx - ry) * hw + CXW - camX;
               cy = VY + (rx + ry) * hh + hh - camY;
-              if (cx < VX - TW || cx > VX + VW + TW) continue;
-              if (cy < VY - HMAX - 20 || cy > VY + VH + TW) continue;
+              if (cx < VX - TW - 40 || cx > VX + VW + TW + 40) continue;
+              if (cy < VY - HMAX - 60 || cy > VY + VH + TW + 40) continue;
               id = idAt[ry * N + rx];
               if (id < 0) continue;
               x = id % N; y = (id / N) | 0;
               k = kind[id];
               var hh2 = tileH(k, id, x, y);
               if (hh2 <= 0) continue;
-              var ox = sunDX * hh2, oy = sunDY * hh2;
-              c.fillStyle = 'rgba(0,0,0,' + (shA * 0.34) + ')';
-              diamond(c, cx + ox * 0.3, cy + oy * 0.3, 2); c.fill();
-              c.fillStyle = 'rgba(0,0,0,' + (shA * 0.46) + ')';
-              diamond(c, cx + ox * 0.62, cy + oy * 0.62, 3); c.fill();
-              c.fillStyle = 'rgba(0,0,0,' + (shA * 0.40) + ')';
-              diamond(c, cx + ox * 0.88, cy + oy * 0.88, 4); c.fill();
-              c.fillStyle = 'rgba(0,0,0,' + (shA * 0.22) + ')';
-              diamond(c, cx + ox * 1.12, cy + oy * 1.12, 5); c.fill();
+              shadowPoly(sctx, cx, cy, sunDX * hh2, sunDY * hh2);
             }
           }
+          /* 一次合成，影子重叠的地方不会越叠越黑 */
+          c.setTransform(1, 0, 0, 1, 0, 0);
+          c.globalAlpha = Math.min(0.46, shA * 0.9);
+          c.drawImage(scv, 0, 0);
+          c.globalAlpha = 1;
+          c.setTransform(1, 0, 0, 1, -VX, -VY);
         }
 
         /* 地图边界 + 四边入口箭头 */
