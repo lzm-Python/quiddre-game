@@ -121,6 +121,8 @@
     play.classList.remove('hidden');
     titleEl.textContent = g.name;
     Q.view.fit();
+    /* 面板刚显示出来时量一次可能还是旧尺寸，下一帧再量一次，窄屏手机上尤其明显 */
+    requestAnimationFrame(function () { Q.view.fit(); });
     lastT = 0;
     if (!raf) raf = requestAnimationFrame(frame);
   }
