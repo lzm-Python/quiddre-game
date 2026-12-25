@@ -56,6 +56,15 @@
 
   var SAVE_KEY = 'quiddre.game.city.v2';
 
+  /* 四季的树色：春新绿、夏深绿、秋黄橙、冬灰绿 */
+  var TREE = [
+    ['#5cbf82', '#6fd394'],
+    ['#3c9560', '#48ad6e'],
+    ['#b8702c', '#d18a3a'],
+    ['#6d7f78', '#8aa09a']
+  ];
+  var SEASON_NAME = ['春', '夏', '秋', '冬'];
+
   var PAINT = {};
   PAINT[RES] = ['#27543c', '#4aa273'];
   PAINT[RESH] = ['#1f4a37', '#57bd8a'];
@@ -185,13 +194,21 @@
       var commute = new Float32Array(n);
       var wtr = new Float32Array(n);
       var busCov = new Uint8Array(n), metCov = new Uint8Array(n);
+      var deepCov = new Uint8Array(n), lineCov = new Uint8Array(n);  /* 深层地铁、自画线路的覆盖 */
+      var lines = [];          /* 玩家自己画的线路：{s:[站点 id...], t:站点类型} */
+      var drawing = [];        /* 正在画的那条线 */
+      var lineMode = false;    /* 线路模式：点站点连线，点空地收线 */
 
       var money = 25000, month = 0, speed = 1, acc = 0, tax = 1;
       var pop = 0, jobs = 0, jobsC = 0, jobsI = 0, jobsO = 0;
       var hap = 70, unemp = 0, avgLV = 0, avgComm = 0;
       var pwrNeed = 0, pwrSup = 0, watNeed = 0, watSup = 0;
-      var nBus = 0, nMet = 0;
+      var nBus = 0, nMet = 0, nDeep = 0;
       var tod = 0.42;   /* 一天中的时刻：0 半夜 0.25 日出 0.5 正午 0.75 日落 */
+      var season = 0;   /* 0 春 1 夏 2 秋 3 冬 */
+      var rain = 0;     /* 0 晴 1 雨 2 雪 */
+      var rainPh = 0;   /* 雨滴动画相位 */
+      var cars = [];    /* 路上的车 */
       var dR = 0.5, dC = 0.3, dI = 0.4, dO = -1;
       var income = 0, expense = 0;
       var dead = false, layer = 0, tool = 0;
@@ -213,7 +230,8 @@
         layer: { x: 448, y: 634, w: 86, h: 24 },
         tax: { x: 448, y: 666, w: 86, h: 26 },
         fresh: { x: 466, y: 898, w: 68, h: 24 },
-        rot: { x: VX + 8, y: VY + 8, w: 54, h: 26 }
+        rot: { x: VX + 8, y: VY + 8, w: 54, h: 26 },
+        line: { x: VX + 8, y: VY + 40, w: 54, h: 26 }
       };
       var MM = { x: VX + VW - 92, y: VY + 8, s: 84 };
 
@@ -228,6 +246,10 @@
       var fcv = document.createElement('canvas');
       fcv.width = VW; fcv.height = VH;
       var fc = fcv.getContext('2d');
+      /* 车自己一层：夹在地表与楼体之间，被楼挡住就自然被挡，不会浮到屋顶上 */
+      var ccv = document.createElement('canvas');
+      ccv.width = VW; ccv.height = VH;
+      var cctx = ccv.getContext('2d');
       /* 影子先在它自己的遮罩层上画成实心轮廓，最后一次性压到地表，重叠处不会越叠越黑 */
       var scv = document.createElement('canvas');
       scv.width = VW; scv.height = VH;
@@ -242,7 +264,7 @@
             v: 2, k: Array.prototype.slice.call(kind), l: Array.prototype.slice.call(lvl),
             a: Array.prototype.slice.call(age), r: Array.prototype.slice.call(ruin),
             m: money, t: month, x: Math.round(camX), y: Math.round(camY), tx: tax,
-            td: Math.round(tod * 1000) / 1000
+            td: Math.round(tod * 1000) / 1000, ls: lines
           }));
         } catch (e) {}
       }
@@ -263,6 +285,14 @@
           if (isFinite(o.td)) tod = o.td;
           if (isFinite(o.x)) camX = o.x;
           if (isFinite(o.y)) camY = o.y;
+          if (o.ls && o.ls.length) {
+            lines = [];
+            for (var li = 0; li < o.ls.length; li++) {
+              var ln = o.ls[li];
+              if (!ln || !ln.s || ln.s.length < 2) continue;
+              lines.push({ s: ln.s.slice(), t: ln.t | 0 });
+            }
+          }
           return true;
         } catch (e) { return false; }
       }
@@ -380,8 +410,8 @@
 
         poll.fill(0);
         covP.fill(0); covS.fill(0); covH.fill(0); covO.fill(0);
-        wtr.fill(0); busCov.fill(0); metCov.fill(0);
-        nBus = 0; nMet = 0;
+        wtr.fill(0); busCov.fill(0); metCov.fill(0); deepCov.fill(0); lineCov.fill(0);
+        nBus = 0; nMet = 0; nDeep = 0;
 
         for (y = 0; y < N; y++) {
           for (x = 0; x < N; x++) {
@@ -399,7 +429,7 @@
             else if (k === HOS) { pr += 5; wr += 5; hsN++; }
             else if (k === POL) { pr += 1.5; wr += 1.5; poN++; }
             else if (k === BUS) { nBus++; pr += 0.3; wr += 0.2; }
-            else if (k === METRO) { nMet++; pr += 0.8; wr += 0.5; }
+            else if (k === METRO) { nMet++; if (l === 2) nDeep++; pr += 0.8; wr += 0.5; }
             else if (k === ROAD) rd++;
             else if (k === AVE) av++;
             else if (k === BRIDGE) bg++;
@@ -425,20 +455,50 @@
           }
         }
 
-        /* 公交 8 格、地铁 16 格的通勤覆盖 */
+        /* 公交 8 格、浅层地铁 16 格、深层地铁 24 格的通勤覆盖 */
+        function stamp(arr, sx, sy, rr) {
+          for (var dyb = -rr; dyb <= rr; dyb++) {
+            for (var dxb = -rr; dxb <= rr; dxb++) {
+              if (Math.abs(dxb) + Math.abs(dyb) > rr) continue;
+              var nxb = sx + dxb, nyb = sy + dyb;
+              if (nxb < 0 || nyb < 0 || nxb >= N || nyb >= N) continue;
+              arr[nyb * N + nxb] = 1;
+            }
+          }
+        }
         for (y = 0; y < N; y++) {
           for (x = 0; x < N; x++) {
             id = y * N + x;
             k = kind[id];
             if (!isStop(k)) continue;
-            var rr = k === BUS ? 8 : 16;
-            var arr = k === BUS ? busCov : metCov;
-            for (var dyb = -rr; dyb <= rr; dyb++) {
-              for (var dxb = -rr; dxb <= rr; dxb++) {
-                if (Math.abs(dxb) + Math.abs(dyb) > rr) continue;
-                var nxb = x + dxb, nyb = y + dyb;
-                if (nxb < 0 || nyb < 0 || nxb >= N || nyb >= N) continue;
-                arr[nyb * N + nxb] = 1;
+            if (k === BUS) stamp(busCov, x, y, 8);
+            else {
+              stamp(metCov, x, y, 16);
+              if (lvl[id] === 2) stamp(deepCov, x, y, 24);
+            }
+          }
+        }
+
+        /* 玩家自己画的线路：一条线至少两站，沿线站点周围才算这条线服务到了。
+           地铁线压过公交线，所以 lineCov 里 2 比 1 强 */
+        for (var li = 0; li < lines.length; li++) {
+          var ln = lines[li];
+          if (!ln || !ln.s || ln.s.length < 2) continue;
+          var lr = ln.t === METRO ? 20 : 10;
+          var lv2 = ln.t === METRO ? 2 : 1;
+          for (var si = 0; si < ln.s.length; si++) {
+            var sid = ln.s[si];
+            if (sid < 0 || sid >= n || !isStop(kind[sid])) continue;
+            stamp(lineCov, sid % N, (sid / N) | 0, lr);
+            if (lv2 === 2) {
+              var px2 = sid % N, py2 = (sid / N) | 0;
+              for (var dyl = -lr; dyl <= lr; dyl++) {
+                for (var dxl = -lr; dxl <= lr; dxl++) {
+                  if (Math.abs(dxl) + Math.abs(dyl) > lr) continue;
+                  var nxl = px2 + dxl, nyl = py2 + dyl;
+                  if (nxl < 0 || nyl < 0 || nxl >= N || nyl >= N) continue;
+                  lineCov[nyl * N + nxl] = 2;
+                }
               }
             }
           }
@@ -519,16 +579,25 @@
               }
             }
           }
-          /* 有站点的住宅，这段路按车票算，通勤时间打折 */
+          /* 有站点的住宅，这段路按车票算，通勤时间打折；自己画的线比单站更划算 */
           if (best > 900) commute[id] = 0;
-          else commute[id] = best * (metCov[id] ? 0.45 : (busCov[id] ? 0.66 : 1));
+          else {
+            var cf3 = 1;
+            if (metCov[id]) cf3 = 0.45;
+            if (busCov[id]) cf3 = Math.min(cf3, 0.66);
+            if (deepCov[id]) cf3 = Math.min(cf3, 0.36);
+            if (lineCov[id] === 1) cf3 = Math.min(cf3, 0.58);
+            else if (lineCov[id] === 2) cf3 = Math.min(cf3, 0.40);
+            commute[id] = best * cf3;
+          }
           if (commute[id] > 0) { cmSum += commute[id]; cmN++; }
         }
         avgComm = cmN ? cmSum / cmN : 0;
 
         hap = 50 + avgLV * 40 - unemp * 32
           + (tax === 0 ? 8 : (tax === 2 ? -14 : 0))
-          - (ps < pr ? 12 : 0) - (ws < wr ? 8 : 0);
+          - (ps < pr ? 12 : 0) - (ws < wr ? 8 : 0)
+          - (rain === 1 ? 2 : (rain === 2 ? 1 : 0));
         hap = Q.clamp(hap, 5, 100);
 
         dR = Q.clamp(0.30 + (jobs - workers * 0.8) / Math.max(30, workers * 1.2), -1, 1);
@@ -538,13 +607,21 @@
 
         income = (p * 1.1 + jobs * 0.7) * (tax === 0 ? 0.8 : (tax === 2 ? 1.3 : 1));
         expense = rd * 0.7 + av * 1.2 + bg * 2.4 + pw * 34 + wt * 16
-          + nBus * 16 + nMet * 55
+          + nBus * 16 + nMet * 55 + nDeep * 40
+          + lines.length * 45
           + scN * 70 + hsN * 120 + poN * 48 + parkT * 6;
       }
 
       /* ---------------- 月度 ---------------- */
       function tick() {
         month++;
+        var prevSeason = season;
+        season = Math.floor((month % 12) / 3);
+        /* 换季：树色、屋顶雪、草地全变，两层缓存都要重画 */
+        if (season !== prevSeason) { vDirty = true; gDirty = true; }
+        /* 天气每个月掷一次骰子，冬天落雪，别的季节下雨 */
+        if (Math.random() < [0.30, 0.26, 0.20, 0.16][season]) rain = season === 3 ? 2 : 1;
+        else rain = 0;
         recount();
 
         var hapF = 0.45 + hap / 150;
@@ -703,6 +780,18 @@
           }
         }
 
+        /* 地铁站再点一次：往下挖一层，站还是那个站，覆盖与折扣都更好 */
+        if (t.k === METRO && kind[id] === METRO) {
+          if (lvl[id] === 2) { hint = '这段已经挖到深层了'; hintT = 2; return; }
+          if (pop < 6000) { hint = '人口到 6000 才能下挖深层站'; hintT = 2.4; return; }
+          if (money < 1700) { noMoney(); return; }
+          money -= 1700; lvl[id] = 2;
+          hint = '下挖到深层：覆盖二十四格，通勤再打一折'; hintT = 3;
+          host.audio.blip(300, 0.12, 'triangle', 0.05);
+          after();
+          return;
+        }
+
         var clear = 0;
         if (kind[id] !== EMPTY) {
           if (isWay(kind[id])) { hint = '先拆掉这段路'; hintT = 2; return; }
@@ -723,7 +812,106 @@
         host.audio.blip(140, 0.1, 'square', 0.04);
       }
 
-      function after() { route(); recount(); dirty = true; save(); }
+      function after() { pruneLines(); route(); recount(); dirty = true; save(); }
+
+      /* ---------------- 线路：玩家自己画的公交/地铁路线 ---------------- */
+      function pruneLines() {
+        var i, j, s, out;
+        for (i = lines.length - 1; i >= 0; i--) {
+          s = lines[i].s; out = [];
+          for (j = 0; j < s.length; j++) if (s[j] >= 0 && s[j] < n && isStop(kind[s[j]])) out.push(s[j]);
+          if (out.length >= 2) lines[i].s = out; else lines.splice(i, 1);
+        }
+        for (i = drawing.length - 1; i >= 0; i--) {
+          if (!(drawing[i] >= 0 && drawing[i] < n) || !isStop(kind[drawing[i]])) drawing.splice(i, 1);
+        }
+      }
+
+      function tapLine(tx, ty) {
+        var id = ty * N + tx, last = drawing.length - 1;
+        if (isStop(kind[id])) {
+          if (last >= 0 && drawing[last] === id) {
+            drawing.pop();
+            hint = '撤掉上一站，现在 ' + drawing.length + ' 站'; hintT = 1.8;
+          } else if (drawing.indexOf(id) >= 0) {
+            hint = '这一站已经在线上了'; hintT = 1.8;
+          } else {
+            drawing.push(id);
+            hint = '第 ' + drawing.length + ' 站' +
+              (drawing.length >= 2 ? '，点空地收线' : '，再点一站'); hintT = 2.6;
+          }
+          dirty = true;
+          host.audio.blip(700 + drawing.length * 20, 0.04, 'sine', 0.025);
+          return;
+        }
+        if (drawing.length >= 2) {
+          var metroOnly = true, j;
+          for (j = 0; j < drawing.length; j++) if (kind[drawing[j]] !== METRO) metroOnly = false;
+          lines.push({ s: drawing.slice(), t: metroOnly ? METRO : BUS });
+          hint = '线路 ' + lines.length + ' 收好：' + drawing.length + ' 站，每月 45 元';
+          hintT = 3.6;
+          drawing.length = 0;
+          host.audio.blip(520, 0.14, 'triangle', 0.05);
+          recount(); dirty = true; save();
+        } else {
+          hint = '一条线至少要两站'; hintT = 2;
+          host.audio.blip(180, 0.08, 'square', 0.03);
+        }
+      }
+
+      /* ---------------- 路上的车 ---------------- */
+      var CARCOL = ['#d8dee8', '#c9554f', '#4f7fc9', '#d8b04a', '#8f9bab', '#c9c9d4'];
+
+      function carNext(a, prev) {
+        var x = a % N, y = (a / N) | 0, cand = [], t2, no = -1, i;
+        if (x > 0) { t2 = a - 1; if (isWay(kind[t2]) && conn[t2]) cand.push(t2); }
+        if (x < N - 1) { t2 = a + 1; if (isWay(kind[t2]) && conn[t2]) cand.push(t2); }
+        if (y > 0) { t2 = a - N; if (isWay(kind[t2]) && conn[t2]) cand.push(t2); }
+        if (y < N - 1) { t2 = a + N; if (isWay(kind[t2]) && conn[t2]) cand.push(t2); }
+        if (!cand.length) return -1;
+        for (i = 0; i < cand.length; i++) if (cand[i] === prev) no = i;
+        if (no >= 0 && cand.length > 1) cand.splice(no, 1);
+        return cand[(Math.random() * cand.length) | 0];
+      }
+
+      function ensureCars() {
+        var want = Math.min(110, Math.round(pop / 140) + (pop > 200 ? 6 : 0));
+        while (cars.length > want) cars.pop();
+        var guard = 0, a, b;
+        while (cars.length < want && guard++ < 500) {
+          a = (Math.random() * n) | 0;
+          if (!isWay(kind[a]) || !conn[a]) continue;
+          b = carNext(a, -1);
+          if (b < 0) continue;
+          cars.push({
+            a: a, b: b, p: Math.random(), prev: a,
+            spd: 1.5 + Math.random() * 0.8,
+            col: CARCOL[(Math.random() * CARCOL.length) | 0]
+          });
+        }
+      }
+
+      function updateCars(dt) {
+        ensureCars();
+        var i, c2, nb;
+        for (i = 0; i < cars.length; i++) {
+          c2 = cars[i];
+          if (!isWay(kind[c2.a])) { cars.splice(i--, 1); continue; }
+          if (c2.b < 0) {
+            nb = carNext(c2.a, c2.prev);
+            if (nb < 0) continue;
+            c2.b = nb; c2.p = 0;
+          }
+          c2.p += dt * c2.spd;
+          while (c2.p >= 1) {
+            c2.p -= 1;
+            c2.prev = c2.a; c2.a = c2.b;
+            nb = carNext(c2.a, c2.prev);
+            if (nb < 0) { c2.b = -1; c2.p = 0; break; }
+            c2.b = nb;
+          }
+        }
+      }
 
       /* ---------------- 坐标（等距） ---------------- */
       /* 旋转后的格阵：idAt[ry*N+rx] = 逻辑格号，换视角只重算这张表 */
@@ -796,6 +984,15 @@
           hint = '税率：' + ['低', '中', '高'][tax]; hintT = 1.6;
           dirty = true; recount(); return;
         }
+        if (hit(SB.line, px, py)) {
+          lineMode = !lineMode;
+          if (!lineMode) drawing.length = 0;
+          hint = lineMode ? '线路模式：点站点一站一站连，点空地收线' : '收起线路笔';
+          hintT = 3;
+          host.audio.blip(660, 0.05, 'sine', 0.025);
+          dirty = true;
+          return;
+        }
         if (hit(SB.fresh, px, py)) { fresh(); return; }
         if (hit(SB.rot, px, py)) {
           rot = (rot + 1) % 4;
@@ -820,6 +1017,12 @@
             host.audio.blip(620, 0.04, 'sine', 0.02);
             return;
           }
+        }
+
+        if (lineMode) {
+          var cl = tileAt(px, py);
+          if (cl) tapLine(cl.x, cl.y);
+          return;
         }
 
         var t = TOOLS[tool];
@@ -860,6 +1063,8 @@
         money = 25000; month = 0; pop = 0; jobs = 0; hap = 70;
         dead = false; speed = 1; acc = 0; tax = 1;
         tod = 0.4;
+        season = 0; rain = 0; cars.length = 0; lines.length = 0; drawing.length = 0;
+        lineMode = false;
         genTerrain();
         rot = 0; buildRot(); centerOn(N / 2, N / 2);
         dirty = true; save();
@@ -876,6 +1081,10 @@
           while (acc >= 1.5) { acc -= 1.5; tick(); }
           /* 昼夜：一天走完约十八秒，暂停时天色也停 */
           tod = (tod + dt * speed * 0.055) % 1;
+          updateCars(dt * speed);
+          rainPh += dt * speed * 0.55;
+        } else if (dead) {
+          updateCars(dt);   /* 破产之后车还开一会儿，画面不至于死掉 */
         }
 
         var px = host.pointer.x, py = host.pointer.y, down = host.pointer.down;
@@ -980,8 +1189,87 @@
         c.fill();
       }
 
-      function oval(c, x, y, rx, ry) {
-        c.save(); c.translate(x, y); c.scale(1, ry / rx);
+      /* 一条线路：站点连线 + 站点圆点。先描一层暗边，压在楼上也不会糊 */
+      function paintPoly(c, arr, color, dash) {
+        if (!arr || !arr.length) return;
+        var i, px, py;
+        c.lineJoin = 'round';
+        c.lineCap = 'round';
+        if (dash) c.setLineDash([5, 4]);
+        c.strokeStyle = 'rgba(4,10,14,.75)';
+        c.lineWidth = 4.6;
+        c.beginPath();
+        for (i = 0; i < arr.length; i++) {
+          px = VX + cellX(arr[i]) - camX; py = VY + cellY(arr[i]) - camY;
+          if (i === 0) c.moveTo(px, py); else c.lineTo(px, py);
+        }
+        c.stroke();
+        c.strokeStyle = color;
+        c.lineWidth = 2.4;
+        c.stroke();
+        c.setLineDash([]);
+        for (i = 0; i < arr.length; i++) {
+          px = VX + cellX(arr[i]) - camX; py = VY + cellY(arr[i]) - camY;
+          c.fillStyle = 'rgba(4,10,14,.8)';
+          c.beginPath(); c.arc(px, py, 4.4, 0, 6.2832); c.fill();
+          c.fillStyle = color;
+          c.beginPath(); c.arc(px, py, 3, 0, 6.2832); c.fill();
+        }
+      }
+
+      /* 线路层：画在楼体之上，玩家的公交/地铁网一眼就能连起来看 */
+      function drawLines(c) {
+        if (!lines.length && !drawing.length) return;
+        c.save();
+        c.beginPath(); c.rect(VX, VY, VW, VH); c.clip();
+        for (var lj = 0; lj < lines.length; lj++) {
+          paintPoly(c, lines[lj].s, lines[lj].t === METRO ? '#46c2b4' : '#6aa6e0', false);
+        }
+        if (drawing.length) paintPoly(c, drawing, '#eaf6ff', true);
+        c.restore();
+      }
+
+      /* 路上的车：每辆车在两格之间插值走，到站就换下一格。画在车层（相对 VX/VY） */
+      function drawCars() {
+        var c = cctx;
+        c.setTransform(1, 0, 0, 1, 0, 0);
+        c.clearRect(0, 0, VW, VH);
+        if (!cars.length) return;
+        c.save();
+        c.beginPath(); c.rect(0, 0, VW, VH); c.clip();
+        for (var i = 0; i < cars.length; i++) {
+          var cr = cars[i];
+          if (cr.b < 0) continue;
+          var ax = cellX(cr.a) - camX, ay = cellY(cr.a) - camY;
+          var bx = cellX(cr.b) - camX, by = cellY(cr.b) - camY;
+          if (Math.abs(ax - bx) > 60 || Math.abs(ay - by) > 60) continue;
+          var px = ax + (bx - ax) * cr.p, py = ay + (by - ay) * cr.p;
+          if (px < -10 || px > VW + 10 || py < -10 || py > VH + 10) continue;
+          var hor = Math.abs(bx - ax) >= Math.abs(by - ay);
+          c.fillStyle = 'rgba(0,0,0,.38)';
+          c.fillRect(px - 3.6, py + 1.6, 7.2, 2);
+          c.fillStyle = cr.col;
+          if (hor) c.fillRect(px - 3.4, py - 3, 6.8, 4.2);
+          else c.fillRect(px - 2.6, py - 4, 5.2, 6.4);
+          c.fillStyle = 'rgba(255,255,255,.46)';
+          if (hor) c.fillRect(px - 2.4, py - 3.9, 4.8, 1.3);
+          else c.fillRect(px - 1.6, py - 4.8, 3.2, 1.4);
+          if (night > 0.25) {
+            c.fillStyle = 'rgba(255,236,170,' + (0.5 * night).toFixed(2) + ')';
+            c.fillRect(px - 0.7, py - 1.1, 1.4, 1.4);
+          }
+        }
+        /* 夜里车跟着压暗，只压车像素 */
+        if (night > 0.02) {
+          c.globalCompositeOperation = 'source-atop';
+          c.fillStyle = 'rgba(10,22,40,' + (night * 0.52).toFixed(2) + ')';
+          c.fillRect(0, 0, VW, VH);
+          c.globalCompositeOperation = 'source-over';
+        }
+        c.restore();
+      }
+
+      function oval(c, x, y, rx, ry) {        c.save(); c.translate(x, y); c.scale(1, ry / rx);
         c.beginPath(); c.arc(0, 0, rx, 0, 6.2832); c.restore();
       }
 
@@ -1004,6 +1292,11 @@
         c.beginPath();
         c.moveTo(lx, cy - h); c.lineTo(cx, ty - h); c.lineTo(rxp, cy - h); c.lineTo(cx, by - h);
         c.closePath(); c.fill();
+        /* 冬天屋顶压一层雪 */
+        if (season === 3 && h > 2) {
+          c.fillStyle = 'rgba(224,240,255,.26)';
+          c.fill();
+        }
       }
 
       /* ---------------- 太阳与阴影 ---------------- */
@@ -1112,8 +1405,15 @@
               continue;
             }
 
-            /* 公园草坪（树在楼体层） */
+            /* 公园草坪（树在楼体层）。冬天换成雪地 */
             if (k === PARK) {
+              if (season === 3) {
+                c.fillStyle = '#1b2a31'; diamond(c, cx, cy, 0); c.fill();
+                c.fillStyle = '#37505a'; diamond(c, cx, cy, 2.5); c.fill();
+                c.fillStyle = 'rgba(226,242,255,.16)';
+                diamond(c, cx, cy, 6); c.fill();
+                continue;
+              }
               c.fillStyle = '#13291d'; diamond(c, cx, cy, 0); c.fill();
               c.fillStyle = '#204f36'; diamond(c, cx, cy, 2.5); c.fill();
               c.fillStyle = 'rgba(79,191,125,.10)';
@@ -1122,7 +1422,9 @@
             }
 
             if (k === EMPTY) {
-              c.fillStyle = tileHash(x, y) > 0.5 ? '#121e26' : '#101b22';
+              c.fillStyle = season === 3
+                ? (tileHash(x, y) > 0.5 ? '#1b262c' : '#18232a')
+                : (tileHash(x, y) > 0.5 ? '#121e26' : '#101b22');
               diamond(c, cx, cy, 0); c.fill();
               c.strokeStyle = 'rgba(120,170,200,.07)';
               c.lineWidth = 1;
@@ -1252,7 +1554,7 @@
                 oy = (ti % 2 ? 3 : -2.5) + (tg - 0.5) * 3;
                 c.fillStyle = 'rgba(0,0,0,.3)';
                 oval(c, cx + ox + 1.5, cy + oy + 3.5, 4, 2); c.fill();
-                c.fillStyle = ti === 1 ? '#48ad6e' : '#3c9560';
+                c.fillStyle = ti === 1 ? TREE[season][1] : TREE[season][0];
                 c.beginPath(); c.arc(cx + ox, cy + oy, 4, 0, 6.2832); c.fill();
                 c.fillStyle = 'rgba(255,255,255,.15)';
                 c.beginPath(); c.arc(cx + ox - 1.3, cy + oy - 1.5, 1.5, 0, 6.2832); c.fill();
@@ -1468,11 +1770,12 @@
           ws2 >= wr2 ? '#8b9bb0' : '#ff8fa8', 'left', 500);
         Q.text(c, '通勤 ' + Math.round(avgComm) + ' 格', 300, 646, 9.5, '#7f8ea3', 'left', 500);
 
-        /* 天色 */
+        /* 天色 + 季节天气 */
         var hh3 = Math.floor(tod * 24), mm3 = Math.floor((tod * 24 - hh3) * 60);
         var clock = (hh3 < 10 ? '0' : '') + hh3 + ':' + (mm3 < 10 ? '0' : '') + mm3;
-        Q.text(c, (night > 0.35 ? '夜 ' : '昼 ') + clock, 518, 646, 9.5,
-          night > 0.35 ? '#9fb6ff' : '#ffd6a0', 'right', 500);
+        var wname = rain === 1 ? '雨' : (rain === 2 ? '雪' : '');
+        Q.text(c, SEASON_NAME[season] + (wname ? '·' + wname : '') + ' ' + clock, 518, 646, 9.5,
+          night > 0.35 ? '#9fb6ff' : (rain ? '#8fb8d8' : '#ffd6a0'), 'right', 500);
 
         /* RCI */
         var bars = [['住', dR, '#4fbf7d'], ['商', dC, '#5a90cf'], ['工', dI, '#b08b3a']];
@@ -1483,7 +1786,8 @@
         Q.text(c, '满意 ' + Math.round(hap), 108, 680, 10.5,
           hap > 60 ? '#8b9bb0' : '#ff8fa8', 'left', 500);
         Q.text(c, '地价 ' + Math.round(avgLV * 100), 176, 680, 10.5, '#8b9bb0', 'left', 500);
-        Q.text(c, '公交 ' + nBus + ' · 地铁 ' + nMet, 250, 680, 9.5, '#7f8ea3', 'left', 500);
+        Q.text(c, '公交 ' + nBus + ' · 地铁 ' + nMet + (nDeep ? '(深' + nDeep + ')' : '') +
+          ' · 线 ' + lines.length, 244, 680, 9.5, '#7f8ea3', 'left', 500);
 
         /* 速度 */
         var sp = [[SB.pause, 'Ⅱ', speed === 0], [SB.x1, '1×', speed === 1], [SB.x2, '2×', speed === 2]];
@@ -1505,6 +1809,13 @@
           'rgba(255,255,255,.07)', 'rgba(255,255,255,.14)');
         Q.text(c, '转向 ' + (rot + 1) + '/4', SB.rot.x + SB.rot.w / 2, SB.rot.y + SB.rot.h / 2,
           10.5, '#cfe0f2', 'center', 600);
+
+        /* 线路笔 */
+        Q.panel(c, SB.line.x, SB.line.y, SB.line.w, SB.line.h, 6,
+          lineMode ? 'rgba(106,166,224,.26)' : 'rgba(255,255,255,.07)',
+          lineMode ? 'rgba(140,196,255,.7)' : 'rgba(255,255,255,.14)');
+        Q.text(c, lineMode ? '画线中' : '线路', SB.line.x + SB.line.w / 2,
+          SB.line.y + SB.line.h / 2, 10, lineMode ? '#dcecff' : '#cfe0f2', 'center', 600);
 
         Q.panel(c, SB.tax.x, SB.tax.y, SB.tax.w, SB.tax.h, 6,
           tax === 2 ? 'rgba(255,92,138,.14)' : 'rgba(255,255,255,.05)', 'rgba(255,255,255,.08)');
@@ -1632,8 +1943,44 @@
           vDirty = false;
         }
 
+        drawCars();
         c.drawImage(gcv, VX, VY);
+        c.drawImage(ccv, VX, VY);
         c.drawImage(fcv, VX, VY);
+
+        /* 线路：压在楼体之上，公交线蓝、地铁线青 */
+        drawLines(c);
+
+        /* 雨雪：屏幕空间的一层，压在城上、压在界面下 */
+        if (rain === 1) {
+          c.save();
+          c.beginPath(); c.rect(VX, VY, VW, VH); c.clip();
+          c.fillStyle = 'rgba(58,98,140,.16)';
+          c.fillRect(VX, VY, VW, VH);
+          c.strokeStyle = 'rgba(188,216,244,.55)';
+          c.lineWidth = 1.1;
+          c.beginPath();
+          for (var ri = 0; ri < 220; ri++) {
+            var rx2 = VX + ((ri * 83 + Math.floor(rainPh * 30) * 37) % VW);
+            var ry2 = VY + ((ri * 47 + Math.floor(rainPh * 90) * 23) % VH);
+            c.moveTo(rx2, ry2); c.lineTo(rx2 - 2.6, ry2 + 11);
+          }
+          c.stroke();
+          c.restore();
+        } else if (rain === 2) {
+          c.save();
+          c.beginPath(); c.rect(VX, VY, VW, VH); c.clip();
+          c.fillStyle = 'rgba(206,224,244,.08)';
+          c.fillRect(VX, VY, VW, VH);
+          c.fillStyle = 'rgba(232,244,255,.85)';
+          for (var si2 = 0; si2 < 130; si2++) {
+            var sx2 = VX + ((si2 * 97 + Math.floor(rainPh * 18) * 31 + (si2 % 3) * 9) % VW);
+            var sy2 = VY + ((si2 * 61 + Math.floor(rainPh * 26) * 17) % VH);
+            var ssz = si2 % 5 === 0 ? 3 : 2;
+            c.fillRect(sx2, sy2, ssz, ssz);
+          }
+          c.restore();
+        }
 
         /* 夜：压一层冷蓝，再把楼窗和大道的灯点亮 */
         sunCalc();
