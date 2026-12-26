@@ -18,6 +18,9 @@
   var raf = 0, lastT = 0;
   var bgGrad = null;
 
+  /* 城语已独立成 Quiddre City：这里的卡片只负责把人送过去 */
+  var CITY_URL = 'https://lzm-python.github.io/quiddre-city/';
+
   Q.save.load();
 
   /* 背景：渐变只建一次，避免每帧新建对象 */
@@ -105,6 +108,26 @@
     ctx.globalAlpha = a;
     Q.text(ctx, '点击任意处 再来一局', Q.W / 2, py + ph - 36, 13, '#cfdcec', 'center', 500);
     ctx.globalAlpha = 1;
+  }
+
+  /* ---------------- 城语 → Quiddre City ----------------
+     1. 安卓壳里：装了 Quiddre City 就直接拉起来；没装就用系统浏览器开网页版
+     2. 网页版：新开一页进 Quiddre City
+     3. 两条路都走不通（离线又没装）：退回内置这份冻结在 2.2 的副本，至少能玩 */
+  function openCity() {
+    var b = window.QCity;
+    if (b && typeof b.installed === 'function') {
+      var has = false;
+      try { has = String(b.installed()) === 'true'; } catch (e) { has = false; }
+      if (has) {
+        try { b.open(); return; } catch (e) {}
+      }
+      try { b.showSite(); return; } catch (e) {}
+    }
+    var w = null;
+    try { w = window.open(CITY_URL, '_blank'); } catch (e) { w = null; }
+    if (w) return;
+    launch('city');
   }
 
   /* ---------------- 启动 / 退出 ---------------- */
@@ -213,7 +236,10 @@
       meta.appendChild(best);
 
       card.appendChild(meta);
-      card.addEventListener('click', function () { launch(g.id); });
+      card.addEventListener('click', function () {
+        if (g.id === 'city') { openCity(); return; }
+        launch(g.id);
+      });
       grid.appendChild(card);
     });
   }
