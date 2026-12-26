@@ -1,16 +1,58 @@
 package app.quiddre.game;
 
 import android.app.Activity;
+import android.content.Intent;
+import android.net.Uri;
 import android.os.Bundle;
 import android.view.View;
 import android.view.WindowManager;
+import android.webkit.JavascriptInterface;
 import android.webkit.ValueCallback;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 
 public class MainActivity extends Activity {
 
+    /* 城语已独立成 Quiddre City：卡片点击后由这里把人送过去 */
+    private static final String CITY_PKG = "app.quiddre.city";
+    private static final String CITY_URL = "https://lzm-python.github.io/quiddre-city/";
+
     private WebView web;
+
+    /* 给网页用的桥：装了就拉起 Quiddre City，没装就用系统浏览器开网页版 */
+    public class CityBridge {
+        @JavascriptInterface
+        public boolean installed() {
+            try {
+                getPackageManager().getPackageInfo(CITY_PKG, 0);
+                return true;
+            } catch (Exception e) {
+                return false;
+            }
+        }
+
+        @JavascriptInterface
+        public void open() {
+            try {
+                Intent i = getPackageManager().getLaunchIntentForPackage(CITY_PKG);
+                if (i != null) {
+                    i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                    startActivity(i);
+                }
+            } catch (Exception e) {
+            }
+        }
+
+        @JavascriptInterface
+        public void showSite() {
+            try {
+                Intent i = new Intent(Intent.ACTION_VIEW, Uri.parse(CITY_URL));
+                i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                startActivity(i);
+            } catch (Exception e) {
+            }
+        }
+    }
 
     @Override
     protected void onCreate(Bundle saved) {
@@ -30,6 +72,8 @@ public class MainActivity extends Activity {
         s.setAllowFileAccess(true);
         s.setAllowContentAccess(true);
         s.setMediaPlaybackRequiresUserGesture(false);
+
+        web.addJavascriptInterface(new CityBridge(), "QCity");
 
         web.loadUrl("file:///android_asset/index.html");
         setContentView(web);
