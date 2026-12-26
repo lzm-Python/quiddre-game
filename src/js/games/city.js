@@ -114,9 +114,9 @@
   Q.add({
     id: 'city',
     name: '城语',
-    tag: '经营',
+    tag: '已独立',
     accent: '#4fbf7d',
-    desc: '等距三维 48×48 大城：河与山、桥、公交地铁、昼夜，看它长到一万五千人',
+    desc: '已独立成 Quiddre City，点这张卡直接进新家；没装又没网时，才玩这份冻结在 2.2 的副本',
     icon: function (c, w, h) {
       var cx0 = w / 2, cy0 = h * 0.54;
       var gw = w * 0.84, gh = gw * 0.5;
